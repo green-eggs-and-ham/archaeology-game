@@ -196,53 +196,40 @@ test("coalesced brush movement processes every input segment before one visual f
   delete sandbox.requestAnimationFrame;
 });
 
-test("compact canvases cap high-density phones at DPR 2 within the pixel budget", () => {
-  const context = {
-    window: {
-      innerWidth: 375,
-      innerHeight: 667,
-      devicePixelRatio: 3,
-      GameConfig: {
-        canvas: {
-          compactBreakpoint: 640,
-          compactPixelDensity: 2,
-          maxCompactCanvasPixels: 1300000
-        }
-      }
-    },
-    document: {}
-  };
+function displayHarness() {
+  const context = { window: {} };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../data/game-config.js"), "utf8"), context);
   vm.runInContext(mainSource, context);
-  assert.equal(context.getCanvasPixelDensity({ width: 375, height: 500 }), 2);
-  context.window.innerWidth = 360;
-  assert.equal(context.getCanvasPixelDensity({ width: 360, height: 480 }), 2);
-  context.window.innerWidth = 560;
-  assert.equal(context.getCanvasPixelDensity({ width: 560, height: 747 }), 1, "the bounded pixel budget prevents an oversized backing surface");
-  context.window.innerWidth = 960;
-  assert.equal(context.getCanvasPixelDensity({ width: 960, height: 540 }), 1);
-  const events = {};
-  let density = 1;
-  const config = context.window.GameConfig.canvas;
-  Object.assign(config, { maxWidth: 1280, aspectRatio: 16 / 9, portraitAspectRatio: 0.75 });
-  Object.assign(context.window, {
-    innerWidth: 375, addEventListener() {},
-    matchMedia: () => ({ addEventListener: (name, fn) => { events[name] = fn; }, removeEventListener() {} }),
-    GameConfigValidator: { validate() {} }, ArtefactRenderer: { visualRegistry() {} },
-    SceneManager: class { constructor() { this.siteScene = { prepare() {} }; this.trenches = []; } handleResize() {} }
-  });
-  context.document.getElementById = () => ({ clientWidth: 349 });
-  context.createCanvas = (w, h) => {
-    context.width = w; context.height = h; density = context.window.devicePixelRatio;
-    return { parent() {}, elt: { setAttribute() {}, addEventListener() {} } };
-  };
-  context.pixelDensity = (value) => { if (value !== undefined) density = value; return density; };
-  context.noLoop = context.redraw = () => {};
-  context.setup();
-  assert.equal(density, 2, "the newly created renderer honours the cold-start budget");
-  context.window.devicePixelRatio = 1.25;
-  events.change();
-  assert.equal(density, 1.25, "a density-only change reapplies the budget");
+  return context;
+}
+
+test("Medium isolates the compact and desktop terrain budgets from the interface", () => {
+  const { window, displaySettings } = displayHarness();
+  window.devicePixelRatio = 3;
+  const phone = displaySettings({ width: 375, height: 667 }, "full");
+  assert.equal(phone.gameDensity, 2);
+  assert.equal(phone.density, 3);
+  assert.equal(displaySettings({ width: 560, height: 747 }, "full").gameDensity, 1);
+  window.devicePixelRatio = 1;
+  const desktop = displaySettings({ width: 1920, height: 1080 }, "full");
+  assert.equal(desktop.gameDensity, 2 / 3);
+  assert.equal(desktop.density, 1);
+  window.devicePixelRatio = 1.25;
+  assert.equal(displaySettings({ width: 960, height: 540 }, "full").density, 1.25);
+});
+
+test("High scales both orientations to 960 pixels and caps large screens before allocation", () => {
+  const { window, displaySettings } = displayHarness();
+  window.devicePixelRatio = 2;
+  for (const [width, height] of [[375,667], [667,375], [2560,1440], [5120,2160], [1920,1080]]) {
+    const { density, gameDensity } = displaySettings({ width, height }, "high");
+    assert.equal(density, gameDensity);
+    const pixels = [width, height].map(value => Math.floor(value * density));
+    assert.ok(pixels[0] * pixels[1] <= 3840 * 2160);
+    if (width === 375 || height === 375) assert.deepEqual(pixels.sort((a,b) => a-b), [960,1708]);
+    else assert.ok(pixels[0] * pixels[1] > 8280000);
+  }
 });
 
 test("the page reserves its canvas and exposes progressive boot and failure states", () => {
@@ -252,17 +239,18 @@ test("the page reserves its canvas and exposes progressive boot and failure stat
   assert.match(indexSource, /GameBoot\.resourceFailed/);
   assert.match(indexSource, /loader\.remove\(\)/);
   assert.match(indexSource, /querySelectorAll\("#p5_loading"\)/);
-  assert.equal((indexSource.match(/<script defer/g) || []).length, 18);
-  assert.match(indexSource, /window\.GameBoot\s*=\s*\{[\s\S]*?total:\s*18,/);
+  assert.equal((indexSource.match(/<script defer/g) || []).length, 19);
+  assert.match(indexSource, /window\.GameBoot\s*=\s*\{[\s\S]*?total:\s*19,/);
   assert.match(indexSource, /GameConfigValidator\.js[\s\S]*ArtefactCatalogue\.js[\s\S]*TrenchModel\.js/);
   assert.match(indexSource, /ArtefactRenderer\.js[\s\S]*Renderer\.js/);
   assert.match(indexSource, /TerrainGraphics\.js[\s\S]*TerrainPipeline\.js/);
   assert.match(indexSource, /CleaningScene\.js[\s\S]*TrenchScene\.js[\s\S]*SceneManager\.js[\s\S]*main\.js/);
   assert.match(mainSource, /GameConfigValidator\.validate\(window\.GameConfig/);
   assert.match(mainSource, /visualRegistry:\s*window\.ArtefactRenderer\.visualRegistry\(\)/);
-  assert.match(stylesSource, /max-width:\s*min\(1280px/);
-  assert.match(stylesSource, /aspect-ratio:\s*16\s*\/\s*9/);
-  assert.match(stylesSource, /@media \(max-width: 640px\).*aspect-ratio:\s*3\s*\/\s*4/s);
+  assert.doesNotMatch(stylesSource, /aspect-ratio:|max-width:\s*min\(1280px/);
+  assert.match(indexSource, /id="screen-toggle"/);
+  assert.match(indexSource, /rel="manifest"/);
+  assert.match(stylesSource, /env\(safe-area-inset-bottom\)/);
   assert.doesNotMatch(indexSource, /A portable excavation and artefact-care prototype/);
   assert.doesNotMatch(indexSource, /<header class="hero">/);
   assert.match(stylesSource, /100dvh/);
@@ -280,4 +268,133 @@ test("configured clump motion decays at thirty cell units per second squared", (
   assert.match(trenchSceneSource, /clumpDecelerationCellsPerSecondSquared \|\| 30/);
   assert.match(jsConfigSource, /brushParticleLimitFull:\s*384/);
   assert.match(jsConfigSource, /brushParticleLimitLite:\s*128/);
+});
+
+test("fullscreen follows browser exit, offers iPhone instructions and hides in standalone mode", async () => {
+  const harness = displayHarness();
+  const listeners = {};
+  const attrs = {};
+  const standalone = { matches: false, addEventListener(_, fn) { listeners.standalone = fn; } };
+  const button = { setAttribute(k, v) { attrs[k] = v; }, addEventListener(_, fn) { listeners.click = fn; } };
+  const help = { shown: 0, showModal() { this.shown++; } };
+  const shell = { requestFullscreen() { harness.document.fullscreenElement = shell; } };
+  const elements = { "game-shell": shell, "screen-toggle": button, "screen-help": help, "screen-instructions": {} };
+  harness.window.matchMedia = () => standalone;
+  harness.navigator = { userAgent: "Desktop" };
+  harness.document = {
+    fullscreenEnabled: true,
+    getElementById: key => elements[key],
+    addEventListener(name, fn) { listeners[name] = fn; },
+    exitFullscreen() { this.fullscreenElement = null; }
+  };
+  harness.installFullscreen();
+  assert.equal(attrs["aria-label"], "Enter fullscreen");
+  await listeners.click();
+  assert.equal(attrs["aria-label"], "Exit fullscreen");
+  assert.equal(attrs["aria-pressed"], "true");
+  await listeners.click();
+  assert.equal(harness.document.fullscreenElement, null);
+  await listeners.click();
+  harness.document.exitFullscreen();
+  listeners.fullscreenchange();
+  assert.equal(attrs["aria-pressed"], "false");
+  shell.requestFullscreen = () => Promise.reject(Error("blocked"));
+  await listeners.click();
+  assert.equal(help.shown, 1);
+  harness.navigator.userAgent = "iPhone";
+  harness.document.fullscreenEnabled = false;
+  harness.installFullscreen();
+  assert.equal(attrs["aria-label"], "Add to Home Screen");
+  await listeners.click();
+  assert.equal(help.shown, 2);
+  assert.match(elements["screen-instructions"].textContent, /separate session/);
+  standalone.matches = true;
+  listeners.standalone();
+  assert.equal(button.hidden, true);
+});
+
+test("resize coalesces observer events, ignores unchanged bounds and uses visible pointer coordinates", () => {
+  const ctx = displayHarness();
+  const area = { clientWidth: 375, clientHeight: 667 };
+  const frames = [];
+  let resized = 0, scheduled = 0;
+  ctx.document = { getElementById: () => area };
+  ctx.window.devicePixelRatio = 2;
+  ctx.width = ctx.height = 1;
+  let density = 1;
+  ctx.pixelDensity = value => { if (value) density = value; return density; };
+  ctx.resizeCanvas = (w, h) => { ctx.width = w; ctx.height = h; };
+  ctx.requestAnimationFrame = fn => frames.push(fn);
+  ctx.game = {
+    handleResize() { resized++; },
+    siteScene: { sceneChanged() {} },
+    requestFrame() { scheduled++; }
+  };
+  vm.runInContext('sceneManager = game; applyDisplay(game, "high")', ctx);
+  ctx.windowResized();
+  frames.shift()();
+  assert.equal(resized, 0);
+  area.clientWidth = 240;
+  area.clientHeight = 320;
+  for (let i = 0; i < 8; i++) ctx.windowResized();
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(resized, 1);
+  assert.equal(scheduled, 1);
+  const canvas = { getBoundingClientRect: () => ({ left: 5, top: 8, width: 240, height: 320 }) };
+  const point = ctx.canvasPointFromEvent(canvas, { clientX: 125, clientY: 168 });
+  assert.deepEqual({ ...point }, { x: ctx.width / 2, y: ctx.height / 2 });
+});
+
+test("High keeps the shorter side at the minimum even with fractional p5 truncation", () => {
+  const { displaySettings } = displayHarness();
+  for (let w = 320; w < 960; w++) {
+    const { density } = displaySettings({ width: w, height: w * 2 }, "high");
+    assert.equal(Math.floor(w * density), 960);
+  }
+  const panorama = displaySettings({ width: 10000, height: 500 }, "high");
+  assert.ok(Math.floor(panorama.density * 10000) * Math.floor(panorama.density * 500) <= 3840 * 2160);
+});
+
+test("the three-column lab and side guidance leave room for a find and square digging cells", () => {
+  const m = manager();
+  m.activeTrench = { rows: 20, columns: 20 };
+  try {
+    for (const h of [300, 375]) {
+      sandbox.width = 667;
+      sandbox.height = h;
+      const { grid, profile, sideHeader } = m.trenchLayout();
+      assert.ok(sideHeader);
+      assert.ok(grid.width > h - 80);
+      assert.equal(grid.width, grid.height);
+      assert.ok(grid.x + grid.width < profile.x);
+      const lab = m.layout = m.cleaningLayout();
+      assert.ok(lab.columns);
+      assert.ok(lab.inventory.x + lab.inventory.width < lab.bucket.x);
+      assert.ok(lab.bucket.x + lab.bucket.width < lab.mat.x);
+      assert.ok(lab.matSurface.height >= m.cleaningItemSize() + 24);
+      assert.ok(lab.matSurface.y + lab.matSurface.height < h);
+      assert.ok(lab.flipButton.x + lab.flipButton.width < lab.mat.x + lab.mat.width);
+    }
+  } finally {
+    delete sandbox.width;
+    delete sandbox.height;
+  }
+});
+
+test("rotation restores a dragged find and cancels a shovel without dropping anything", () => {
+  const m = manager();
+  const artefact = { cleaning: { location: "dragging" } };
+  m.currentScene = "cleaning";
+  m.pointerAction = { type: "cleaning-item", artefact, originLocation: "mat" };
+  m.handleResize();
+  assert.equal(artefact.cleaning.location, "mat");
+  assert.equal(m.pointerAction, null);
+  m.currentScene = "trench";
+  m.tool = "scoop";
+  m.activeTrench = { scoop() { assert.fail("unexpected scoop"); } };
+  m.pointerAction = { type: "scoop" };
+  m.handleResize();
+  assert.equal(m.pointerAction, null);
+  assert.equal(m.tool, "scoop");
 });

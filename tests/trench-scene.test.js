@@ -372,7 +372,7 @@ test("tool buttons and canvas pointers use shared hotspot-aligned vector icons",
   assert.match(rendererSource, /#668248/);
   assert.match(trenchSceneSource, /revealedArtefactAtCanvas/);
   assert.match(sceneManagerSource, /tapFeedback/);
-  assert.match(stylesSource, /#game-shell\.is-ready,\s*#game-shell\.is-ready \*\s*\{[^}]*cursor:\s*none/s);
+  assert.match(stylesSource, /#game-shell\.is-ready canvas\s*\{[^}]*cursor:\s*none/s);
   assert.match(mainSource, /setPointerCapture/);
   assert.match(mainSource, /pointercancel/);
   assert.match(mainSource, /canvasPointFromEvent/);

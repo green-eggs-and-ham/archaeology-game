@@ -56,9 +56,11 @@ test("cached effect frames do not rebuild terrain topology", () => {
   const testGrid = { x: 10, y: 20, width: 200, height: 200, cellSize: 10 };
   const testTrench = { id: "cache-test", visualRevision: 3 };
   let rebuilds = 0;
-  scene.renderExcavationGrid = () => { rebuilds += 1; };
-  sandbox.get = () => ({ cached: true });
-  sandbox.image = () => {};
+  scene.terrainPipeline.renderLocalGrid = (_, __, key, compatibilityKey) => {
+    rebuilds++;
+    scene.gridCache = { key, compatibilityKey, bitmap: {} };
+  };
+  scene.drawGridCache = () => {};
 
   scene.drawExcavationGrid(testTrench, testGrid);
   scene.drawExcavationGrid(testTrench, testGrid);
@@ -360,19 +362,18 @@ test("worker-backed Full rendering creates one cold Lite preview when no compati
   const scene = manager();
   const testGrid = { x: 10, y: 20, width: 200, height: 200, cellSize: 10 };
   const testTrench = { id: "worker-preview", visualRevision: 3 };
-  let renderOptions = null;
-  let capturedKey = null;
   scene.requestWorkerTerrain = () => true;
-  scene.renderExcavationGrid = (_trench, _grid, options) => { renderOptions = options; };
-  let capturedQuality = null;
-  scene.captureGridCache = (_bounds, key, _compatibilityKey, quality) => {
-    capturedKey = key;
-    capturedQuality = quality;
+  const calls = [];
+  scene.terrainPipeline.renderLocalGrid = (_, __, key, compatibilityKey, quality) => {
+    calls.push({ key, quality });
+    scene.gridCache = { key, compatibilityKey, bitmap: {} };
   };
+  scene.drawGridCache = () => {};
   scene.drawExcavationGrid(testTrench, testGrid);
-  assert.equal(renderOptions.forceLite, true);
-  assert.match(capturedKey, /^cold-preview:/);
-  assert.equal(capturedQuality, "cold-preview");
+  scene.drawExcavationGrid(testTrench, testGrid);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].key, /^cold-preview:/);
+  assert.equal(calls[0].quality, "lite");
 });
 
 test("worker-backed Full rendering retains compatible terrain instead of repainting a Lite preview", () => {
@@ -385,15 +386,14 @@ test("worker-backed Full rendering retains compatible terrain instead of repaint
     terrainRevision: 4,
     artefacts: []
   };
-  const cacheBounds = scene.gridCacheBounds(testGrid);
   scene.gridCache = {
     key: "older-full-key",
-    compatibilityKey: scene.gridCacheCompatibilityKey(testTrench, cacheBounds),
+    compatibilityKey: scene.gridCacheCompatibilityKey(testTrench, testGrid),
     quality: "full",
-    canvas: {}
+    bitmap: {}
   };
   scene.requestWorkerTerrain = () => true;
-  scene.renderExcavationGrid = () => { throw new Error("compatible terrain should suppress the Lite preview"); };
+  scene.terrainPipeline.renderLocalGrid = () => { throw new Error("compatible terrain should suppress the Lite preview"); };
   let cacheDraws = 0;
   scene.drawGridCache = () => { cacheDraws += 1; };
 
@@ -413,11 +413,10 @@ test("live depth and artefact overlays are redrawn above retained terrain", () =
     terrainRevision: 1,
     artefacts: []
   };
-  const cacheBounds = scene.gridCacheBounds(testGrid);
   scene.gridCache = {
     key: "older",
-    compatibilityKey: scene.gridCacheCompatibilityKey(testTrench, cacheBounds),
-    canvas: {}
+    compatibilityKey: scene.gridCacheCompatibilityKey(testTrench, testGrid),
+    bitmap: {}
   };
   scene.requestWorkerTerrain = () => true;
   scene.drawGridCache = () => {};
@@ -476,4 +475,79 @@ test("the terrain worker starts without importing or evaluating SceneManager", (
   assert.deepEqual(importedScripts, ["./TerrainGraphics.js"]);
   assert.equal(typeof workerGlobal.onmessage, "function");
   assert.equal("SceneManager" in workerGlobal, false);
+});
+
+test("High keeps the exact worker bitmap until a replacement or scene exit", () => {
+  const m = manager();
+  m.performanceMode = "high";
+  m.display = { gameDensity: 1.25 };
+  const model = m.activeTrench = { id: "retained", terrainRevision: 0, artefacts: [] };
+  const layout = grid();
+  let closed = 0;
+  const seen = [];
+  m.terrainPipeline.renderWorkerExcavationGrid = (_, __, result) => seen.push(result.bitmap);
+  const publish = () => {
+    const bitmap = { width: 250, height: 250, close() { closed++; } };
+    m.terrainWorkerResult = { bitmap, key: m.gridCacheKey(model, layout) };
+    m.drawExcavationGrid(model, layout);
+    assert.equal(m.terrainWorkerResult, null);
+    assert.equal(m.gridCache.bitmap, bitmap);
+  };
+  publish();
+  m.drawExcavationGrid(model, { ...layout, x: 10 });
+  assert.equal(seen[0], seen[1]);
+  assert.equal(closed, 0);
+  model.terrainRevision++;
+  publish();
+  assert.equal(closed, 1);
+  assert.equal(m.effectStats.allocatedCanvasPixels, 250 * 250);
+  m.trenchScene.leave();
+  assert.equal(closed, 2);
+  assert.equal(m.gridCache, null);
+});
+
+test("worker and local terrain share fractional dimensions and High never uses a cold Lite frame", () => {
+  const m = manager();
+  const g = grid(10.25);
+  const t = { id: "sizes", rows: 20, columns: 20, artefacts: [] };
+  m.terrainLayers = () => [];
+  m.buildVisibleSurfaceField = () => [];
+  const previous = sandbox.document;
+  sandbox.document = { createElement: () => ({ getContext() {} }) };
+  try {
+    for (const [mode, density] of [["lite", 1], ["full", 2 / 3], ["high", 2.56]]) {
+      m.performanceMode = mode;
+      m.display = { gameDensity: density };
+      const request = m.terrainWorkerPayload("test", t, g);
+      const cache = m.ensureGridCacheSurface(g);
+      assert.equal(request.pixelWidth, Math.ceil(205 * density));
+      assert.equal(cache.bitmap.width, request.pixelWidth);
+      assert.equal(cache.bitmap.height, request.pixelHeight);
+    }
+    let quality;
+    m.terrainPipeline.renderLocalGrid = (_, __, key, compatibility, forced) => {
+      assert.equal(key, m.gridCacheKey(t, g));
+      quality = forced ?? m.performanceMode;
+    };
+    m.requestWorkerTerrain = () => assert.fail("cold High must not show Lite");
+    m.drawExcavationGrid(t, g);
+    assert.equal(quality, "high");
+  } finally {
+    sandbox.document = previous;
+  }
+});
+
+test("a calibration worker that fails to send falls back without failing game boot", () => {
+  const scene = manager();
+  scene.requestFrame = () => {};
+  let terminated = false;
+  scene.terrainWorker = {
+    postMessage() { throw Error("worker unavailable"); },
+    terminate() { terminated = true; }
+  };
+  scene.dispatchTerrainWorkerRequest({ type: "render-terrain", pixelWidth: 640, pixelHeight: 640 });
+  assert.equal(terminated, true);
+  assert.equal(scene.terrainWorkerActive, null);
+  assert.equal(scene.terrainWorkerDisabled, true);
+  assert.equal(scene.terrainStats.workerFallbacks, 1);
 });

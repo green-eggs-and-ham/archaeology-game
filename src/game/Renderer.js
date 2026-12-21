@@ -14,10 +14,13 @@ window.GameRenderer = class GameRenderer {
 
   buildBackgroundLayer() {
     if (this.backgroundLayer && typeof this.backgroundLayer.remove === "function") this.backgroundLayer.remove();
-    this.backgroundLayer = createGraphics(width, height);
+    this.backgroundLayer = createGraphics(1, 1);
     this.backgroundLayer.pixelDensity(1);
+    const scale = Math.min(1, pixelDensity());
+    this.backgroundLayer.resizeCanvas(Math.floor(width * scale), Math.floor(height * scale));
     this.backgroundSize = { width, height };
     const graphic = this.backgroundLayer;
+    graphic.scale(graphic.width / width, graphic.height / height);
     graphic.noStroke();
     for (let index = 0; index < 8; index += 1) {
       const amount = index / 7;

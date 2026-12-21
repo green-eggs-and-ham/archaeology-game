@@ -2,12 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="manifest" href="./game.webmanifest" />
+    <link rel="apple-touch-icon" href="./assets/images/dig-site.png" />
+    <meta name="theme-color" content="#102a34" />
     <title>Archaeology Game</title>
     <link rel="stylesheet" href="./styles.css" />
     <script>
       window.GameBoot = {
-        total: 18,
+        total: 19,
         complete: 0,
         failed: false,
         addResources(count = 1) {
@@ -66,6 +69,19 @@
     <main class="page-shell">
       <section class="game-card">
         <div id="game-shell" class="is-loading" aria-busy="true">
+          <div id="game-area">
+            <button id="screen-toggle" type="button" aria-label="Enter fullscreen" aria-pressed="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path class="expand" d="M3 9V3H9 M15 3H21V9 M3 15V21H9 M15 21H21V15"/>
+                <path class="contract" d="M9 3V9H3 M15 3V9H21 M3 15H9V21 M21 15H15V21"/>
+              </svg>
+            </button>
+          </div>
+          <dialog id="screen-help" aria-labelledby="screen-help-title">
+            <strong id="screen-help-title">Play without browser toolbars</strong>
+            <p id="screen-instructions">This game already fills the browser window. To hide the toolbars, allow fullscreen in your browser.</p>
+            <form method="dialog"><button>Close</button></form>
+          </dialog>
           <div class="game-loader" role="status" aria-live="polite">
             <div class="canvas-skeleton" aria-hidden="true">
               <span></span><span></span><span></span>
@@ -96,6 +112,7 @@
     <script defer src="./src/scenes/CleaningScene.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Finds lab scene')"></script>
     <script defer src="./src/scenes/TrenchScene.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Trench scene')"></script>
     <script defer src="./src/game/SceneManager.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Scene controls')"></script>
+    <script defer src="./src/game/Calibration.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Graphics calibration')"></script>
     <script defer src="./src/main.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Game startup')"></script>
   </body>
 </html>

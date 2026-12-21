@@ -58,7 +58,7 @@
     leave() {
       this.context.pointerAction = null;
       this.collectionFlights.length = 0;
-      this.terrainPipeline.invalidateTerrainCache();
+      this.terrainPipeline.invalidateTerrainCache({ releaseGrid: true, releaseAmbient: true });
       this.context.releaseProfile();
       this.brushParticles.length = 0;
       this.depositedClumps.length = 0;
@@ -99,8 +99,9 @@
     }
 
   trenchLayout() {
-    const margin = Math.max(12, width * 0.025);
-    const isPortrait = height > width;
+    const margin = Math.max(12, Math.min(height * 0.04, width * 0.025));
+    const profileHeight = Math.max(78, Math.min(96, width * 0.22));
+    const minimumProfileWidth = Math.max(250, width * 0.29);
     const primaryButtonHeight = Math.max(32, Math.min(38, height * 0.095));
     const titleSize = Math.max(12, Math.min(18, width * 0.025));
     const guidanceSize = Math.max(9, Math.min(13, width * 0.015));
@@ -109,10 +110,14 @@
     const statusY = guidanceY + guidanceSize * 1.35 + 3;
     const headerHeight = statusY + Math.max(9, Math.min(13, width * 0.015)) * 1.25 + 5;
     const contentY = headerHeight + 6;
+    const contentHeight = height - contentY - margin;
+    const sideHeader = height < 500 && width >= 510;
+    const gridTop = sideHeader ? primaryButtonHeight + 23 : contentY;
+    const gridSize = Math.min(height - gridTop - margin, width - margin * 3 - minimumProfileWidth);
+    const availableGridHeight = contentHeight - profileHeight - 8;
+    const isPortrait = width < 500 || Math.min(width - margin * 2, availableGridHeight) >= gridSize;
 
     if (isPortrait) {
-      const profileHeight = Math.max(78, Math.min(96, width * 0.22));
-      const availableGridHeight = height - contentY - margin - profileHeight - 8;
       const cellSize = Math.max(8, Math.min((width - margin * 2) / this.activeTrench.columns, availableGridHeight / this.activeTrench.rows));
       const gridWidth = cellSize * this.activeTrench.columns;
       const gridHeight = cellSize * this.activeTrench.rows;
@@ -125,9 +130,6 @@
       };
     }
 
-    const contentHeight = height - contentY - margin;
-    const minimumProfileWidth = Math.max(250, width * 0.29);
-    const gridSize = Math.min(contentHeight, width - margin * 3 - minimumProfileWidth);
     const cellSize = Math.max(8, gridSize / this.activeTrench.columns);
     const gridWidth = cellSize * this.activeTrench.columns;
     const gridHeight = gridWidth;
@@ -135,7 +137,8 @@
     return {
       headerHeight,
       isPortrait,
-      grid: { x: margin, y: contentY, width: gridWidth, height: gridHeight, cellSize },
+      sideHeader,
+      grid: { x: margin, y: gridTop, width: gridWidth, height: gridHeight, cellSize },
       profile: { x: profileX, y: contentY, width: width - profileX - margin, height: contentHeight }
     };
   }
@@ -160,8 +163,9 @@
     const portrait = this.layout.isPortrait;
     const margin = 12;
     const gap = portrait ? 5 : 6;
+    const headerWidth = width - (this.display?.screenInset || 0);
     if (portrait) {
-      const buttonWidth = (width - margin * 2 - gap * 3) / 4;
+      const buttonWidth = (headerWidth - margin * 2 - gap * 3) / 4;
       this.layout.mapButton = { x: margin, y: 11, width: buttonWidth, height: buttonHeight };
       this.layout.brushButton = { x: margin + buttonWidth + gap, y: 11, width: buttonWidth, height: buttonHeight };
       this.layout.scoopButton = { x: margin + (buttonWidth + gap) * 2, y: 11, width: buttonWidth, height: buttonHeight };
@@ -204,7 +208,8 @@
     const titleY = 16 + buttonHeight + 5;
     const guidanceY = titleY + titleSize * 1.2 + 3;
     const statusY = guidanceY + guidanceSize * 1.45 + 8;
-    this.layout.header = { titleY, guidanceY, statusY };
+    const left = this.layout.sideHeader ? this.layout.profile.x : 16;
+    this.layout.header = { left, titleY, guidanceY, statusY };
 
     const inventory = portrait
       ? {
@@ -216,7 +221,7 @@
       : {
           x: this.layout.findsLabButton.x + this.layout.findsLabButton.width + 8,
           y: 11,
-          width: width - (this.layout.findsLabButton.x + this.layout.findsLabButton.width + 20),
+          width: headerWidth - (this.layout.findsLabButton.x + this.layout.findsLabButton.width + 20),
           height: buttonHeight
         };
     this.drawInventory(trench, inventory);
@@ -225,7 +230,7 @@
     textAlign(LEFT, TOP);
     textStyle(BOLD);
     textSize(titleSize);
-    text(`${trench.label} trench`, 16, titleY);
+    text(`${trench.label} trench`, left, titleY);
     textStyle(NORMAL);
     fill("#c9d9d8");
     textSize(guidanceSize);
@@ -233,59 +238,38 @@
       this.tool === "brush"
         ? portrait ? "Drag carefully over soil." : "Drag over soil carefully."
         : portrait ? "Drag or flick a shovel-load out." : "Drag a shovel-load out, or flick it aside.",
-      16,
+      left,
       guidanceY,
-      portrait ? Math.max(80, inventory.x - 24) : width - 32,
+      portrait ? Math.max(80, inventory.x - 24) : width - left - 16,
       guidanceSize * 1.4
     );
   }
 
   drawExcavationGrid(trench, grid) {
-    const cacheBounds = this.gridCacheBounds(grid);
-    const cacheKey = this.gridCacheKey(trench, grid);
-    const compatibilityKey = this.gridCacheCompatibilityKey(trench, cacheBounds);
-    if (this.gridCache?.key === cacheKey && (this.gridCache.canvas || this.gridCache.image)) {
-      this.drawGridCache(cacheBounds);
-      this.terrainStats.cacheHits += 1;
-      this.drawExcavationGridOverlays(trench, grid);
-      return;
-    }
-
-    if (this.performanceMode === "full" && this.terrainWorkerResult?.key === cacheKey) {
-      this.terrainStats.cacheMisses += 1;
-      this.renderWorkerExcavationGrid(trench, grid, this.terrainWorkerResult);
-      if (this.terrainWorkerResult.bitmap?.close) this.terrainWorkerResult.bitmap.close();
-      this.terrainWorkerResult = null;
-      this.captureGridCache(cacheBounds, cacheKey, compatibilityKey, "full");
-      this.drawExcavationGridOverlays(trench, grid);
-      return;
-    }
-
-    if (this.performanceMode === "full" && this.requestWorkerTerrain(cacheKey, trench, grid)) {
-      if (this.gridCache?.compatibilityKey === compatibilityKey && (this.gridCache.canvas || this.gridCache.image)) {
-        this.drawGridCache(cacheBounds);
-        this.terrainStats.cacheHits += 1;
-        this.drawExcavationGridOverlays(trench, grid);
-        return;
+    const key = this.gridCacheKey(trench, grid);
+    const compatible = this.gridCacheCompatibilityKey(trench, grid);
+    const cached = this.gridCache?.bitmap && this.gridCache.compatibilityKey === compatible;
+    const ready = this.terrainWorkerResult?.key === key;
+    // High never flashes a simplified frame. Draw its first grid locally,
+    // then keep it visible until the next complete worker revision arrives.
+    const canDispatch = this.performanceMode === "full" || (this.performanceMode === "high" && cached);
+    const pending = !ready && this.gridCache?.key !== key && canDispatch && this.requestWorkerTerrain(key, trench, grid);
+    if (cached && (this.gridCache.key === key || pending)) {
+      this.terrainStats.cacheHits++;
+      this.drawGridCache(grid);
+    } else {
+      this.terrainStats.cacheMisses++;
+      if (ready) {
+        this.terrainPipeline.acceptGrid(trench, grid, key, compatible, this.terrainWorkerResult);
+        this.terrainWorkerResult = null;
+      } else if (pending) {
+        this.terrainPipeline.renderLocalGrid(trench, grid, `cold-preview:${key}`, compatible, "lite");
+      } else {
+        this.terrainPipeline.renderLocalGrid(trench, grid, key, compatible);
       }
-      this.terrainStats.cacheMisses += 1;
-      this.renderExcavationGrid(trench, grid, { forceLite: true });
-      this.captureGridCache(cacheBounds, `cold-preview:${cacheKey}`, compatibilityKey, "cold-preview");
-      this.drawExcavationGridOverlays(trench, grid);
-      return;
     }
-
-    this.terrainStats.cacheMisses += 1;
-    this.renderExcavationGrid(trench, grid);
-    this.captureGridCache(
-      cacheBounds,
-      cacheKey,
-      compatibilityKey,
-      this.performanceMode === "lite" ? "lite" : "full"
-    );
     this.drawExcavationGridOverlays(trench, grid);
   }
-
 
   drawExcavationGridBackdrop(grid) {
     this.renderer.panel(grid.x - 5, grid.y - 5, grid.width + 10, grid.height + 10, "#3b2f25");
@@ -955,20 +939,23 @@
 
   drawMessage() {
     if (!this.message) return;
+    noStroke();
+    textStyle(NORMAL);
     const messageY = this.layout.header?.statusY ?? Math.max(60, this.layout.grid.y - 9);
     fill(this.messageTone === "warning" ? "#ffd889" : "#d9eee2");
     textAlign(LEFT, CENTER);
     const messageSize = Math.max(9, Math.min(13, width * 0.015));
     textSize(messageSize);
-    text(this.message, 16, messageY, width - 32, messageSize * 1.5);
+    const left = this.layout.header?.left ?? 16;
+    text(this.message, left, messageY, width - left - 16, messageSize * 1.5);
   }
 
   cellAt(x, y) {
     const grid = this.layout.grid;
     if (!this.pointIn(grid, x, y)) return null;
     return {
-      x: Math.floor((x - grid.x) / grid.cellSize),
-      y: Math.floor((y - grid.y) / grid.cellSize)
+      x: Math.min(Math.round(grid.width / grid.cellSize) - 1, Math.floor((x - grid.x) / grid.cellSize)),
+      y: Math.min(Math.round(grid.height / grid.cellSize) - 1, Math.floor((y - grid.y) / grid.cellSize))
     };
   }
 

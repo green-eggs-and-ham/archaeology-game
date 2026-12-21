@@ -788,5 +788,59 @@ test("incomplete site preparation blocks map interactions and first-frame loader
   assert.equal(entries, 0);
   const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
   assert.match(main, /!firstFramePresented && sceneManager\.siteScene\.isReady\(\)/);
-  assert.match(main, /GameBoot\?\.addResources\(sceneManager\.trenches\.length\)/);
+  assert.match(main, /GameBoot\?\.addResources\(1 \+ window\.GameConfig\.trenches\.length\)/);
+});
+
+test("High reuses covered Medium previews and only changes identity at source size steps", () => {
+  const scene = manager();
+  scene.config.map = { rows: 3, columns: 3 };
+  const site = scene.siteScene, pipeline = site.pipeline;
+  const model = trench();
+  scene.trenches = [model];
+  scene.display = { density: 2 };
+  const medium = pipeline.identity(model);
+  scene.performanceMode = "high";
+  try {
+    sandbox.width = 375;
+    sandbox.height = 667;
+    assert.deepEqual(pipeline.identity(model), medium);
+    site.handleResize();
+    sandbox.width = 960;
+    sandbox.height = 540;
+    const high = pipeline.identity(model);
+    assert.equal(high.sourceWidth, 512);
+    site.handleResize();
+    sandbox.width = 1920;
+    sandbox.height = 1080;
+    const large = pipeline.identity(model);
+    assert.equal(large.sourceWidth, 1280);
+    assert.notEqual(large.terrain, high.terrain);
+    model.visualRevision++;
+    assert.equal(pipeline.identity(model).terrain, large.terrain);
+    assert.notEqual(pipeline.identity(model).preview, large.preview);
+    scene.performanceMode = "lite";
+    assert.equal(pipeline.identity(model).sourceWidth, 256);
+  } finally {
+    delete sandbox.width;
+    delete sandbox.height;
+  }
+});
+
+test("a 768px High preview scales the height field and filters without gaps", () => {
+  const model = trench();
+  const engine = new graphics.PreviewEngine(canvasFactory);
+  const canvas = canvasFactory();
+  const job = engine.render({ trenchId: model.id, quality: "high", sourceWidth: 768,
+    terrainKey: graphics.keys(model, "high", 768).terrain, snapshot: graphics.snapshot(model) }, canvas);
+  let step;
+  do { step = job.next(); } while (!step.done);
+  assert.equal(engine.terrains.get(model.id).atlasWidth, 240);
+  assert.equal(canvas.width, 768);
+  assert.equal(canvas.height, 384);
+  for (let y = 0; y < canvas.height; y++) {
+    const half = Math.min(y, canvas.height - y - 1) * 2;
+    for (let x = 384 - half; x < 384 + half; x++) assert.equal(canvas.pixels[(y * 768 + x) * 4 + 3], 255);
+  }
+  assert.deepEqual(Array.from(step.value.levels, level => level.width), [384, 192, 96, 48, 24, 12]);
+  engine.dispose();
 });

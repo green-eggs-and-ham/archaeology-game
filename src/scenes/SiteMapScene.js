@@ -13,7 +13,12 @@
     changed(trench) { this.pipeline.changed(trench); }
     gestureEnded() { this.pipeline.gestureEnded(); }
     excavationStarted() { this.pipeline.excavationStarted(); }
-    sceneChanged() { this.pipeline.sceneChanged(); }
+    sceneChanged() {
+      // The walkway surface alone can occupy 32 MiB. Its handful of shapes
+      // are cheap to recreate on return. Keep all expensive trench previews.
+      if (this.host.currentScene !== "site") this.releaseGround();
+      this.pipeline.sceneChanged();
+    }
 
     enter() {
       const host = this.host;
@@ -28,9 +33,15 @@
       host.requestFrame();
     }
 
-    handleResize() {
-      if (this.ground) this.ground.width = this.ground.height = 1;
+    releaseGround() {
+      if (!this.ground) return;
+      this.ground.width = this.ground.height = 1;
       this.ground = null;
+      this.host.updateCanvasPixelStats?.();
+    }
+
+    handleResize() {
+      this.releaseGround();
       this.layout = null;
     }
 
@@ -39,7 +50,7 @@
       const walkway = 1 / (this.host.config.trench.columns || 20);
       const spanU = map.columns + (map.columns + 1) * walkway;
       const spanV = map.rows + (map.rows + 1) * walkway;
-      const top = 98; // Space above the ground plane for the grid references.
+      const top = canvasHeight < 370 ? 82 : 98; // Space above the ground plane for the grid references.
       const bottom = canvasHeight - 65;
       const tileWidth = Math.max(1, Math.min((canvasWidth - 36) * 2 / Math.max(1, spanU + spanV),
         (bottom - top - 14) * 4 / Math.max(1, spanU + spanV)));
@@ -78,9 +89,11 @@
 
     buildGround(layout) {
       const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
+      const density = this.host.display?.gameDensity || 1;
+      canvas.width = Math.floor(width * density);
+      canvas.height = Math.floor(height * density);
       const context = canvas.getContext("2d");
+      context.scale(density, density);
       const corners = [[0, 0], [layout.spanU, 0], [layout.spanU, layout.spanV], [0, layout.spanV]].map(([u, v]) => layout.project(u, v));
       const lowered = (point) => ({ x: point.x, y: point.y + 11 });
       this.path(context, [corners[1], corners[2], lowered(corners[2]), lowered(corners[1])]);
@@ -121,18 +134,18 @@
       host.drawHeading("Dig Site", width < 640 ? "Choose a trench." : "Choose a trench to start digging.");
       const labWidth = Math.max(104, Math.min(160, width * 0.24));
       const labHeight = Math.max(30, Math.min(38, height * 0.09));
-      host.layout.labButton = { x: width - labWidth - 14, y: 12, width: labWidth, height: labHeight };
+      host.layout.labButton = { x: width - labWidth - (host.display?.screenInset || 0) - 14, y: 12, width: labWidth, height: labHeight };
       host.renderer.button(host.layout.labButton, "Finds lab", false, true, false, {
         badgeCount: host.pendingCleaningCount(), minimumSize: 9, maximumSize: 13
       });
       const layout = this.layout ||= this.computeLayout(width, height);
       host.mapTiles = layout.tiles;
       if (layout.tiles.length) {
+        const scale = this.displayScale();
         if (host.mapRenderMode === "flat") layout.tiles.forEach((tile) => host.drawMapTile(tile));
         else {
           if (!this.ground) this.buildGround(layout);
-          drawingContext.drawImage(this.ground, 0, 0);
-          const scale = this.displayScale();
+          drawingContext.drawImage(this.ground, 0, 0, width, height);
           const hovered = host.pointer && host.hitMapTile(host.pointer.x, host.pointer.y);
           drawingContext.save();
           drawingContext.imageSmoothingEnabled = true;
@@ -146,7 +159,7 @@
         }
         const context = drawingContext;
         context.save();
-        const size = Math.max(13 / Math.max(0.6, Math.min(1, this.displayScale()?.css || 1)), Math.min(19, layout.tileWidth * 0.1));
+        const size = Math.max(13 / Math.max(0.6, Math.min(1, scale?.css || 1)), Math.min(19, layout.tileWidth * 0.1));
         context.textAlign = "center";
         context.textBaseline = "middle";
         context.font = `bold ${size}px sans-serif`;
@@ -182,12 +195,18 @@
       return target;
     }
 
-    previewTarget(trenchId) {
+    sourceWidth() {
+      const layout = this.layout ||= this.computeLayout(width, height);
+      const pixels = layout.tileWidth * (this.host.display?.density || 1);
+      return Math.max(512, Math.ceil(pixels / 256) * 256);
+    }
+
+    previewTarget(trenchId, sourceWidth) {
       const scale = this.displayScale();
       if (!scale) return null;
       const layout = this.layout ||= this.computeLayout(width, height);
       const tile = layout.tiles.find((item) => item.trench.id === trenchId);
-      return tile && this.tileTarget(tile, scale, this.host.performanceMode === "lite" ? 256 : 512);
+      return tile && this.tileTarget(tile, scale, sourceWidth);
     }
 
     drawPreview(context, record, tile, scale) {

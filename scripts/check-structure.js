@@ -23,6 +23,7 @@ const scriptOrder = [
   "src/scenes/CleaningScene.js",
   "src/scenes/TrenchScene.js",
   "src/game/SceneManager.js",
+  "src/game/Calibration.js",
   "src/main.js"
 ];
 
@@ -32,6 +33,16 @@ scriptOrder.forEach((relativePath) => {
 assert.equal(fs.existsSync(path.join(root, "data/game-config.json")), false, "game-config.js must remain the sole config source");
 
 const index = read("index.html");
+const manifest = JSON.parse(read("game.webmanifest"));
+assert.equal(manifest.display, "standalone");
+assert.equal(manifest.start_url, "./");
+assert.equal(manifest.scope, "./");
+assert.match(index, /rel="manifest" href="\.\/game\.webmanifest"/);
+for (const icon of manifest.icons) {
+  const image = fs.readFileSync(path.join(root, icon.src));
+  assert.ok(index.includes(`rel="apple-touch-icon" href="${icon.src}"`));
+  assert.equal(`${image.readUInt32BE(16)}x${image.readUInt32BE(20)}`, icon.sizes);
+}
 let previousOffset = -1;
 scriptOrder.forEach((relativePath) => {
   const offset = index.indexOf(relativePath);

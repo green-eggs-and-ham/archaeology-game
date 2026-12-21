@@ -1,0 +1,12 @@
+{
+  "name": "Archaeology Game",
+  "short_name": "Dig Site",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#102a34",
+  "theme_color": "#102a34",
+  "icons": [
+    { "src": "./assets/images/dig-site.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

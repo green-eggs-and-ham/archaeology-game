@@ -527,3 +527,26 @@ test("AO polygon winding is normalized so overlapping ribbons union instead of c
     JSON.stringify(scene.normalisePolygonWinding(reversed))
   );
 });
+
+test("Medium halves only the shadow raster and High restores full detail", () => {
+  const engine = sandbox.window.TerrainGraphics.createEngine();
+  const previous = sandbox.document;
+  sandbox.document = { createElement: () => ({ getContext: () => drawingContext }) };
+  try {
+    const bounds = { width: 351, height: 351 };
+    engine.currentTerrainRasterDensity = 2.56;
+    engine.performanceMode = "full";
+    const medium = engine.ensureAmbientBuffer(bounds);
+    assert.equal(medium.pixelWidth, 450);
+    assert.equal(medium.pixelHeight, 450);
+    assert.equal(engine.terrainRasterDensity(), 2.56);
+    assert.equal(engine.ensureAmbientBuffer(bounds), medium);
+    engine.performanceMode = "high";
+    const high = engine.ensureAmbientBuffer(bounds);
+    assert.equal(high.pixelWidth, 899);
+    assert.equal(high.pixelHeight, 899);
+    assert.equal(medium.canvas.width, 1);
+  } finally {
+    sandbox.document = previous;
+  }
+});

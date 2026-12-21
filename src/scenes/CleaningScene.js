@@ -106,9 +106,9 @@
     }
 
   cleaningLayout() {
-    const margin = Math.max(10, width * 0.018);
-    const gap = Math.max(7, width * 0.012);
-    const isPortrait = height > width;
+    const margin = Math.max(10, Math.min(width * 0.018, height * 0.04));
+    const gap = Math.max(7, Math.min(width * 0.012, 20));
+    const isPortrait = width < 500 || height > width;
     const headerHeight = isPortrait
       ? Math.max(54, Math.min(62, height * 0.12))
       : Math.max(58, Math.min(68, height * 0.13));
@@ -121,7 +121,7 @@
 
     if (isPortrait) {
       const inventoryHeight = Math.max(112, Math.min(145, width * 0.34));
-      const bucketHeight = Math.max(88, Math.min(132, width * 0.25));
+      const bucketHeight = Math.max(88, Math.min(150, height * 0.21, height - headerHeight - inventoryHeight - margin - 2 * gap - 145));
       const inventoryY = headerHeight;
       const matY = inventoryY + inventoryHeight + gap;
       const bucketY = height - margin - bucketHeight;
@@ -137,18 +137,16 @@
       const workspaceX = margin + inventoryWidth + gap;
       const workspaceWidth = width - workspaceX - margin;
       const bucketHeight = Math.max(120, Math.min(190, contentHeight * 0.36));
-      layout.mat = {
-        x: workspaceX,
-        y: contentY,
-        width: workspaceWidth,
-        height: Math.max(1, contentHeight - bucketHeight - gap)
-      };
-      layout.bucket = {
-        x: workspaceX,
-        y: layout.mat.y + layout.mat.height + gap,
-        width: workspaceWidth,
-        height: bucketHeight
-      };
+      layout.columns = contentHeight - bucketHeight - gap < 240;
+      if (layout.columns) {
+        const bucketWidth = Math.min(260, workspaceWidth * 0.34);
+        layout.bucket = { x: workspaceX, y: contentY, width: bucketWidth, height: contentHeight };
+        layout.mat = { x: workspaceX + bucketWidth + gap, y: contentY,
+          width: workspaceWidth - bucketWidth - gap, height: contentHeight };
+      } else {
+        layout.mat = { x: workspaceX, y: contentY, width: workspaceWidth, height: contentHeight - bucketHeight - gap };
+        layout.bucket = { x: workspaceX, y: height - margin - bucketHeight, width: workspaceWidth, height: bucketHeight };
+      }
     }
 
     const matInset = isPortrait ? 7 : 9;
@@ -242,7 +240,7 @@
       this.message || "Choose a collected find to clean.",
       messageX,
       messageY,
-      width - messageX - (portrait ? this.layout.labBackButton.x : 10),
+      width - messageX - (portrait ? this.layout.labBackButton.x : 10 + (this.display?.screenInset || 0)),
       this.layout.headerHeight - messageY
     );
   }
@@ -282,7 +280,9 @@
   }
 
   cleaningInventoryGrid(isPortrait = this.layout.isPortrait) {
-    return isPortrait ? { columns: 3, rows: 1 } : { columns: 1, rows: 6 };
+    if (isPortrait) return { columns: 3, rows: 1 };
+    const available = this.layout?.inventory?.height ?? 480;
+    return { columns: 1, rows: Math.max(1, Math.min(6, Math.floor((available - 79) / 56))) };
   }
 
   portraitInventoryLabel(label) {
@@ -393,12 +393,12 @@
     text("COLLECTED FINDS", bounds.x + 9, bounds.y + 7);
     textStyle(NORMAL);
 
-    const sortButtonHeight = portrait ? 30 : 24;
+    const sortWidth = portrait ? Math.min(158, bounds.width * 0.45) : bounds.width - 16;
     this.layout.inventorySortButton = {
-      x: bounds.x + 8,
-      y: bounds.y + (portrait ? 25 : 26),
-      width: bounds.width - 16,
-      height: sortButtonHeight
+      x: bounds.x + bounds.width - sortWidth - 8,
+      y: bounds.y + (portrait ? 4 : 26),
+      width: sortWidth,
+      height: 24
     };
     this.renderer.button(
       this.layout.inventorySortButton,
@@ -646,16 +646,16 @@
     fill("#5b625d");
     textSize(portrait ? 8.5 : 10);
     const care = artefact
-      ? portrait
+      ? portrait || this.layout.columns
         ? `${artefact.material} • ${artefact.robustness} • ${artefact.cleaningTool === TOOL.TOOTHBRUSH ? "Toothbrush fastest" : "Hand/fine brush"}`
         : `${artefact.material} • ${artefact.robustness} • ${artefact.cleaningTool === TOOL.TOOTHBRUSH ? "Toothbrush fastest; handwashing and fine brush safe" : "Handwash or use fine paintbrush"}`
       : "Choose a find, then use Hand to move it through clean water.";
     text(care, this.layout.matHeader.x, this.layout.matHeader.y + (portrait ? 16 : 20), this.layout.matHeader.width, portrait ? 13 : 16);
 
-    const buttonText = portrait ? { minimumSize: 8, maximumSize: 10 } : { minimumSize: 9, maximumSize: 12 };
+    const buttonText = portrait || this.layout.columns ? { minimumSize: 8, maximumSize: 10 } : { minimumSize: 9, maximumSize: 12 };
     this.renderer.button(this.layout.handButton, "Hand", this.cleaningTool === TOOL.HAND, true, false, { ...buttonText, icon: "hand" });
     this.renderer.button(this.layout.toothbrushButton, "Toothbrush", this.cleaningTool === TOOL.TOOTHBRUSH, true, false, { ...buttonText, icon: "toothbrush" });
-    this.renderer.button(this.layout.fineBrushButton, portrait ? "Fine brush" : "Fine paintbrush", this.cleaningTool === TOOL.FINE_BRUSH, true, false, { ...buttonText, icon: "fine-brush" });
+    this.renderer.button(this.layout.fineBrushButton, portrait || this.layout.columns ? "Fine brush" : "Fine paintbrush", this.cleaningTool === TOOL.FINE_BRUSH, true, false, { ...buttonText, icon: "fine-brush" });
     const face = artefact?.cleaning?.activeFace === FACE.BACK ? "Back" : "Front";
     this.renderer.button(this.layout.flipButton, `Flip: ${face}`, false, true, false, {
       ...buttonText,
@@ -726,8 +726,8 @@
     const availableHeight = Math.max(28, bounds.y + bounds.height - headerBottom - 5);
     const bucketHeight = Math.max(28, availableHeight * 0.98);
     const centerX = bounds.x + bounds.width / 2;
-    const waterY = headerBottom + bucketHeight * 0.09;
-    const waterHeight = Math.max(18, bucketHeight * 0.36);
+    const waterHeight = Math.max(18, Math.min(bucketHeight * 0.36, bucketWidth * 0.35));
+    const waterY = headerBottom + waterHeight / 2 + 2;
     const bodyBottom = Math.min(bounds.y + bounds.height - 5, waterY + bucketHeight * 0.82);
     this.layout.bucketGeometry = { bounds, centerX, waterY, bodyBottom, bucketWidth, bucketHeight, waterHeight };
     noStroke();

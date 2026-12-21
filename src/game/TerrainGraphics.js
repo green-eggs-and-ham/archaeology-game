@@ -612,7 +612,7 @@
 
   terrainRasterDensity() {
     if (this.currentTerrainRasterDensity) return this.currentTerrainRasterDensity;
-    return typeof pixelDensity === "function" ? Math.max(1, pixelDensity()) : 1;
+    return this.display?.gameDensity ?? (typeof pixelDensity === "function" ? pixelDensity() : 1);
   }
 
   snapTerrainCoordinate(value, density = this.terrainRasterDensity()) {
@@ -1068,7 +1068,9 @@
   }
 
   ensureAmbientBuffer(grid) {
-    const density = this.terrainRasterDensity();
+    // Medium scales only the soft shadow mask. Geometry stays pixel-snapped
+    // at the terrain resolution and the composite restores the logical size.
+    const density = this.terrainRasterDensity() * (this.performanceMode === "full" ? 0.5 : 1);
     const pixelWidth = Math.max(1, Math.ceil(grid.width * density));
     const pixelHeight = Math.max(1, Math.ceil(grid.height * density));
     if (!this.ambientBuffer ||

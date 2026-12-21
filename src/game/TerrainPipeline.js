@@ -27,13 +27,10 @@
     "handleTerrainWorkerMessage",
     "updateCanvasPixelStats",
     "drawGridCache",
-    "captureGridCache",
     "renderWorkerExcavationGrid",
     "ensureGridCacheSurface",
-    "gridCacheBounds",
     "gridCacheKey",
-    "gridCacheCompatibilityKey",
-    "renderExcavationGrid"
+    "gridCacheCompatibilityKey"
   ];
 
   /**
@@ -48,6 +45,7 @@
       this.gridCache = null;
       this.ambientBuffer = null;
       this.terrainWorker = null;
+      this.workerPixels = 0;
       this.terrainWorkerDisabled = false;
       this.terrainWorkerActive = null;
       this.terrainWorkerPending = null;
@@ -73,6 +71,7 @@
     }
 
     releaseCanvasBuffer(record) {
+      record?.bitmap?.close?.();
       if (record?.image && typeof record.image.remove === "function") {
         try {
           record.image.remove();
@@ -80,7 +79,7 @@
           // p5 image cleanup is best-effort.
         }
       }
-      const canvas = record?.canvas;
+      const canvas = record?.canvas || (record?.bitmap?.getContext && record.bitmap);
       if (!canvas) return;
       try {
         canvas.width = 1;
@@ -109,7 +108,7 @@
 
     terrainWorkerSupported() {
       const host = this.host;
-      return !this.terrainWorkerDisabled && host.performanceMode === "full" &&
+      return !this.terrainWorkerDisabled && host.performanceMode !== "lite" &&
         typeof Worker === "function" && typeof OffscreenCanvas === "function" && Boolean(root.TerrainGraphics);
     }
 
@@ -119,13 +118,13 @@
       try {
         const worker = new Worker("./src/game/TerrainWorker.js");
         worker.onmessage = (event) => this.handleTerrainWorkerMessage(event.data);
-        worker.onerror = () => this.disableTerrainWorker();
+        worker.onerror = (event) => {
+          // A failed calibration worker is recoverable under the boot loader.
+          event?.preventDefault?.();
+          this.disableTerrainWorker();
+        };
+        worker.onmessageerror = () => this.disableTerrainWorker();
         this.terrainWorker = worker;
-        // Full-mode AO lives in the worker. Do not retain a synchronous AO
-        // surface alongside it after the worker starts.
-        this.releaseCanvasBuffer(this.ambientBuffer);
-        this.ambientBuffer = null;
-        this.updateCanvasPixelStats();
         return worker;
       } catch (_error) {
         this.disableTerrainWorker();
@@ -139,6 +138,7 @@
       this.terrainStats.workerFallbacks += 1;
       if (this.terrainWorker) this.terrainWorker.terminate();
       this.terrainWorker = null;
+      this.workerPixels = 0;
       this.terrainWorkerActive = null;
       this.terrainWorkerPending = null;
       this.terrainWorkerDesiredKey = null;
@@ -149,7 +149,7 @@
 
     terrainWorkerPayload(key, trench, grid) {
       const host = this.host;
-      const density = typeof pixelDensity === "function" ? pixelDensity() : 1;
+      const density = host.terrainRasterDensity();
       const source = host.buildVisibleSurfaceField(trench, { lightweight: true });
       const layers = [];
       const seenLayers = new Set();
@@ -226,8 +226,21 @@
         ? request
         : this.terrainWorkerPayload(request.key, request.trench, request.grid);
       this.terrainWorkerActive = payload;
+      // A cold High frame can create a local shadow surface even while an
+      // existing worker is idle. The worker owns subsequent shadows.
+      this.releaseCanvasBuffer(this.ambientBuffer);
+      this.ambientBuffer = null;
+      // Offscreen colour surface and its ambient occlusion buffer.
+      const divisor = payload.performanceMode === "full" ? 2 : 1;
+      this.workerPixels = payload.pixelWidth * payload.pixelHeight +
+        Math.ceil(payload.pixelWidth / divisor) * Math.ceil(payload.pixelHeight / divisor);
+      this.updateCanvasPixelStats();
       this.terrainStats.workerDispatches += 1;
-      this.terrainWorker.postMessage(payload);
+      try {
+        this.terrainWorker.postMessage(payload);
+      } catch {
+        this.disableTerrainWorker();
+      }
     }
 
     terrainWorkerRequestIsCurrent(request) {
@@ -276,44 +289,41 @@
       const sitePixels = (host.siteScene?.ground?.width || 0) * (host.siteScene?.ground?.height || 0);
       host.effectStats.allocatedCanvasPixels = gridPixels + ambientPixels + profilePixels + geologyPixels + inventoryPixels + previewPixels + sitePixels;
       host.effectStats.previewRetainedBytes = host.previewStats?.retainedBytes || 0;
+      const main = typeof drawingContext !== "undefined" && drawingContext.canvas;
+      const background = host.renderer?.backgroundLayer;
+      const screenPixels = (main ? main.width * main.height : 0) + (background ? background.width * background.height : 0);
+      const totalPixels = screenPixels + host.effectStats.allocatedCanvasPixels + (this.workerPixels || 0);
+      host.effectStats.estimatedBytes = totalPixels * 4 + host.effectStats.previewRetainedBytes;
+      host.effectStats.peakBytes = Math.max(host.effectStats.peakBytes || 0, host.effectStats.estimatedBytes);
     }
 
-    drawGridCache(cacheBounds) {
-      if (this.gridCache?.canvas) {
-        drawingContext.drawImage(this.gridCache.canvas, cacheBounds.x, cacheBounds.y, cacheBounds.width, cacheBounds.height);
-      } else if (this.gridCache?.image) {
-        image(this.gridCache.image, cacheBounds.x, cacheBounds.y, cacheBounds.width, cacheBounds.height);
-      }
+    drawGridCache(grid) {
+      this.renderWorkerExcavationGrid(this.host.activeTrench, grid, this.gridCache);
     }
 
-    captureGridCache(cacheBounds, cacheKey, compatibilityKey = null, quality = "full") {
-      const cache = this.ensureGridCacheSurface(cacheBounds);
-      if (cache?.context && drawingContext?.canvas) {
-        cache.context.setTransform(1, 0, 0, 1, 0, 0);
-        cache.context.clearRect(0, 0, cache.pixelWidth, cache.pixelHeight);
-        const density = cache.density;
-        cache.context.drawImage(
-          drawingContext.canvas,
-          cacheBounds.x * density,
-          cacheBounds.y * density,
-          cacheBounds.width * density,
-          cacheBounds.height * density,
-          0,
-          0,
-          cache.pixelWidth,
-          cache.pixelHeight
-        );
-        cache.key = cacheKey;
-        cache.compatibilityKey = compatibilityKey;
-        cache.quality = quality;
-      } else if (typeof get === "function") {
-        this.gridCache = {
-          key: cacheKey,
-          compatibilityKey,
-          quality,
-          image: get(cacheBounds.x, cacheBounds.y, cacheBounds.width, cacheBounds.height)
-        };
-      }
+    // Retain the exact terrain image. Copying it back from the UI canvas
+    // would resample Medium twice and include unrelated pixels at the edges.
+    acceptGrid(trench, grid, key, compatibilityKey, result) {
+      this.releaseCanvasBuffer(this.gridCache);
+      this.gridCache = {
+        key, compatibilityKey, bitmap: result.bitmap,
+        pixelWidth: result.bitmap.width, pixelHeight: result.bitmap.height
+      };
+      this.renderWorkerExcavationGrid(trench, grid, result);
+      this.updateCanvasPixelStats();
+    }
+
+    renderLocalGrid(trench, grid, key, compatibilityKey, mode = this.host.performanceMode) {
+      const request = this.terrainWorkerPayload(key, trench, grid);
+      request.performanceMode = mode;
+      const cache = this.ensureGridCacheSurface(grid);
+      const engine = root.TerrainGraphics.createEngine();
+      engine.ambientBuffer = this.ambientBuffer;
+      const result = engine.render(request, cache.bitmap);
+      this.ambientBuffer = engine.ambientBuffer;
+      Object.assign(this.terrainStats, result.stats);
+      Object.assign(cache, { key, compatibilityKey });
+      this.renderWorkerExcavationGrid(trench, grid, { ...result, bitmap: cache.bitmap });
       this.updateCanvasPixelStats();
     }
 
@@ -340,6 +350,7 @@
       context.restore();
       host.drawExcavationGridBorder(grid);
       const mainCompositeMs = host.terrainTimingNow() - startedAt;
+      if (!result.timings) return;
       host.recordTerrainTimings({
         total: (result.timings?.total || 0) + mainCompositeMs,
         field: result.timings?.field || 0,
@@ -350,43 +361,20 @@
     }
 
     ensureGridCacheSurface(bounds) {
-      const density = typeof pixelDensity === "function" ? pixelDensity() : 1;
+      const density = this.host.terrainRasterDensity();
       const pixelWidth = Math.max(1, Math.ceil(bounds.width * density));
       const pixelHeight = Math.max(1, Math.ceil(bounds.height * density));
       const existing = this.gridCache;
-      if (existing?.canvas && existing.pixelWidth === pixelWidth && existing.pixelHeight === pixelHeight && existing.density === density) {
+      if (existing?.bitmap?.getContext && existing.pixelWidth === pixelWidth && existing.pixelHeight === pixelHeight && existing.density === density) {
         return existing;
       }
       this.releaseCanvasBuffer(existing);
-      let canvas = null;
-      if (typeof document !== "undefined") canvas = document.createElement("canvas");
-      else if (typeof OffscreenCanvas !== "undefined") canvas = new OffscreenCanvas(pixelWidth, pixelHeight);
-      if (!canvas) return null;
-      canvas.width = pixelWidth;
-      canvas.height = pixelHeight;
-      this.gridCache = {
-        key: null,
-        canvas,
-        context: canvas.getContext("2d", { alpha: true }),
-        pixelWidth,
-        pixelHeight,
-        logicalWidth: bounds.width,
-        logicalHeight: bounds.height,
-        density
-      };
+      const bitmap = document.createElement("canvas");
+      bitmap.width = pixelWidth;
+      bitmap.height = pixelHeight;
+      this.gridCache = { key: null, bitmap, pixelWidth, pixelHeight, density };
       this.updateCanvasPixelStats();
       return this.gridCache;
-    }
-
-    gridCacheBounds(grid) {
-      const x = Math.floor(grid.x - 7);
-      const y = Math.floor(grid.y - 7);
-      return {
-        x,
-        y,
-        width: Math.ceil(grid.x + grid.width + 7) - x,
-        height: Math.ceil(grid.y + grid.height + 7) - y
-      };
     }
 
     gridCacheKey(trench, grid) {
@@ -402,83 +390,22 @@
         host.terrainSmoothingMode,
         host.pillarRenderMode,
         host.ridgeDirectionMode,
-        grid.x.toFixed(2),
-        grid.y.toFixed(2),
         grid.width.toFixed(2),
         grid.height.toFixed(2)
       ].join(":");
     }
 
-    gridCacheCompatibilityKey(trench, cacheBounds) {
-      const density = typeof pixelDensity === "function" ? pixelDensity() : 1;
+    gridCacheCompatibilityKey(trench, grid) {
+      const density = this.host.terrainRasterDensity();
       return [
         trench.id,
         trench.rows,
         trench.columns,
+        this.host.performanceMode,
         density,
-        Math.ceil(cacheBounds.width * density),
-        Math.ceil(cacheBounds.height * density)
+        Math.ceil(grid.width * density),
+        Math.ceil(grid.height * density)
       ].join(":");
-    }
-
-    renderExcavationGrid(trench, grid, options = {}) {
-      const host = this.host;
-      const totalStartedAt = host.terrainTimingNow();
-      host.drawExcavationGridBackdrop(grid);
-      const useLite = options.forceLite || host.performanceMode === "lite";
-      const fieldStartedAt = host.terrainTimingNow();
-      const surfaceField = host.buildVisibleSurfaceField(trench, { lightweight: useLite });
-      const fieldDuration = host.terrainTimingNow() - fieldStartedAt;
-      const terrainContext = drawingContext;
-      terrainContext.save();
-      terrainContext.beginPath();
-      terrainContext.rect(grid.x, grid.y, grid.width, grid.height);
-      terrainContext.clip();
-      host.drawBaseTerrain(surfaceField, trench, grid);
-      let topologyDuration = 0;
-      let ambientDuration = 0;
-      let compositeDuration = 0;
-      if (useLite) {
-        this.terrainStats.junctionsVisited = 0;
-        this.terrainStats.junctionsSmoothed = 0;
-        const compositeStartedAt = host.terrainTimingNow();
-        host.drawTerrainPatterns(surfaceField, trench, grid);
-        host.drawLiteAmbientOcclusion(surfaceField, trench, grid);
-        compositeDuration = host.terrainTimingNow() - compositeStartedAt;
-      } else {
-        const topologyStartedAt = host.terrainTimingNow();
-        const junctions = host.buildLocalJunctionDescriptors(surfaceField, trench, grid);
-        const patches = host.collectPixelSnappedSurfacePatches(surfaceField, trench, grid, junctions);
-        const regions = host.collectSurfaceRegionsFromPatches(patches);
-        const preparedRegions = host.prepareSurfaceRegions(regions, trench);
-        topologyDuration = host.terrainTimingNow() - topologyStartedAt;
-        const ambientStartedAt = host.terrainTimingNow();
-        const ambientBatches = host.collectAmbientOcclusion(surfaceField, trench, grid, junctions);
-        const ambientBuffer = host.buildAmbientOcclusionBuffer(ambientBatches, regions, grid);
-        ambientDuration = host.terrainTimingNow() - ambientStartedAt;
-        const compositeStartedAt = host.terrainTimingNow();
-        const patternGroups = host.buildTerrainPatternGroups(surfaceField, trench);
-        host.drawDepthCompositedTerrain(
-          surfaceField,
-          trench,
-          grid,
-          regions,
-          ambientBuffer,
-          preparedRegions,
-          patternGroups,
-          patches
-        );
-        compositeDuration = host.terrainTimingNow() - compositeStartedAt;
-      }
-      terrainContext.restore();
-      host.drawExcavationGridBorder(grid);
-      host.recordTerrainTimings({
-        total: host.terrainTimingNow() - totalStartedAt,
-        field: fieldDuration,
-        topology: topologyDuration,
-        ambient: ambientDuration,
-        composite: compositeDuration
-      });
     }
 
     dispose() {
@@ -488,6 +415,7 @@
       this.ambientBuffer = null;
       if (this.terrainWorker) this.terrainWorker.terminate();
       this.terrainWorker = null;
+      this.workerPixels = 0;
       this.terrainWorkerActive = null;
       this.terrainWorkerPending = null;
       this.terrainWorkerDesiredKey = null;

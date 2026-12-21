@@ -45,7 +45,11 @@
     }
 
     now() { return root.TrenchPreviewGraphics.now(); }
-    identity(trench) { return root.TrenchPreviewGraphics.keys(trench, this.host.performanceMode); }
+    identity(trench) {
+      const mode = this.host.performanceMode;
+      const sourceWidth = mode === "high" ? this.host.siteScene.sourceWidth() : mode === "lite" ? 256 : 512;
+      return { ...root.TrenchPreviewGraphics.keys(trench, mode, sourceWidth), sourceWidth };
+    }
 
     isReady() {
       return this.host.mapRenderMode === "flat" || this.host.trenches.every((trench) =>
@@ -232,9 +236,9 @@
       }
       const request = {
         type: "render-preview", jobId: ++this.sequence, trenchId: id, key: identity.preview,
-        terrainKey: identity.terrain, quality: this.host.performanceMode, origin: entry.origin,
+        terrainKey: identity.terrain, sourceWidth: identity.sourceWidth, quality: this.host.performanceMode, origin: entry.origin,
         terrainRevision: entry.trench.terrainRevision || 0, visualRevision: entry.trench.visualRevision || 0,
-        display: this.host.siteScene?.previewTarget?.(id),
+        display: this.host.siteScene?.previewTarget?.(id, identity.sourceWidth),
         snapshot: root.TrenchPreviewGraphics.snapshot(entry.trench),
         queuedAt: entry.queuedAt, dispatchedAt: this.now()
       };

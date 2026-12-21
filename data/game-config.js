@@ -1,12 +1,11 @@
 window.GameConfig = {
   canvas: {
-    aspectRatio: 16 / 9,
-    compactAspectRatio: 4 / 3,
-    portraitAspectRatio: 3 / 4,
     compactBreakpoint: 640,
     compactPixelDensity: 2,
     maxCompactCanvasPixels: 1300000,
-    maxWidth: 1280
+    desktopGamePixels: 1280 * 720,
+    highMinimumEdge: 960,
+    maxDisplayPixels: 3840 * 2160
   },
   map: {
     columns: 3,

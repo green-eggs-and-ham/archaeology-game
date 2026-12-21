@@ -1,7 +1,7 @@
 (function registerTrenchPreviewGraphics(root) {
   "use strict";
 
-  const VERSION = 2;
+  const VERSION = 3;
   const now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -23,8 +23,8 @@
     };
   }
 
-  function keys(trench, quality = "full") {
-    const terrain = [VERSION, trench.id, trench.terrainRevision || 0, quality].join(":");
+  function keys(trench, quality = "full", sourceWidth = quality === "lite" ? 256 : 512) {
+    const terrain = [VERSION, trench.id, trench.terrainRevision || 0, sourceWidth].join(":");
     return { terrain, preview: `${terrain}:${trench.visualRevision || 0}` };
   }
 
@@ -173,9 +173,9 @@
     *buildTerrain(request) {
       const source = request.snapshot;
       const full = request.quality !== "lite";
-      const width = full ? 512 : 256;
+      const width = request.sourceWidth || (full ? 512 : 256);
       const height = width / 2;
-      const samples = full ? 8 : 4;
+      const samples = width / 64;
       const atlasWidth = source.columns * samples;
       const atlasHeight = source.rows * samples;
       const palette = [...source.layers, source.bedrock, source.grassLayer];
@@ -304,8 +304,9 @@
       const hash = terrain.full ? this.grain(terrain, u, v) : 0;
       if (terrain.full) light += ((hash % 19) - 9) * 0.005;
       if (depth) {
-        const left = index - Math.min(2, index % atlasWidth);
-        const up = index - Math.min(2, Math.floor(index / atlasWidth)) * atlasWidth;
+        const reach = Math.max(2, terrain.width / 256);
+        const left = index - Math.min(reach, index % atlasWidth);
+        const up = index - Math.min(reach, Math.floor(index / atlasWidth)) * atlasWidth;
         if (heights[left] < depth || heights[up] < depth) light *= 0.83;
       }
       if (terrain.full && material === source.layers.length + 1 && hash % 9 === 0) light *= 0.78;
@@ -359,13 +360,14 @@
       return row;
     }
 
-    glyph(find) {
-      const key = `${find.visualKey || find.shape}:${find.colour}`;
+    glyph(find, side) {
+      const key = `${side}:${find.visualKey || find.shape}:${find.colour}`;
       if (this.glyphs.has(key)) return this.glyphs.get(key);
-      const canvas = this.canvasFactory(64, 64);
-      canvas.width = canvas.height = 64;
+      const canvas = this.canvasFactory(side, side);
+      canvas.width = canvas.height = side;
       const context = canvas.getContext("2d", { willReadFrequently: true });
-      context.translate(32, 32);
+      context.translate(side / 2, side / 2);
+      if (side !== 64) context.scale(side / 64, side / 64);
       this.artefactRenderer.tracePath(find, 48, context);
       context.fillStyle = find.colour;
       context.strokeStyle = "#453024";
@@ -377,7 +379,7 @@
         context.arc(0, 0, find.shape === "bead" ? 5 : 17, 0, Math.PI * 2);
         context.stroke();
       }
-      const pixels = context.getImageData(0, 0, 64, 64).data;
+      const pixels = context.getImageData(0, 0, side, side).data;
       this.glyphs.set(key, pixels);
       canvas.width = canvas.height = 1;
       return pixels;
@@ -400,7 +402,8 @@
       const { width, height, visibility, source } = terrain;
       for (let i = 0; i < finds.length; i++) {
         const find = finds[i], bounds = stamps[i];
-        const glyph = this.glyph(find);
+        const side = Math.max(64, width / 8);
+        const glyph = this.glyph(find, side);
         const size = find.footprintSize || 2;
         for (let y = bounds.top; y < bounds.bottom; y += 1) {
           for (let x = bounds.left; x < bounds.right; x += 1) {
@@ -413,7 +416,7 @@
             if (tx < 0 || ty < 0 || tx >= 1 || ty >= 1) continue;
             const quadrant = (ty >= 0.5 ? 2 : 0) + (tx >= 0.5 ? 1 : 0);
             if (!find.visibleQuadrants.includes(quadrant)) continue;
-            const sample = (Math.floor(ty * 64) * 64 + Math.floor(tx * 64)) * 4;
+            const sample = (Math.floor(ty * side) * side + Math.floor(tx * side)) * 4;
             const alpha = glyph[sample + 3] / 255;
             if (!alpha) continue;
             for (let channel = 0; channel < 3; channel += 1) {

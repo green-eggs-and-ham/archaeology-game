@@ -58,12 +58,16 @@ window.SceneManager = class SceneManager {
   }
 
   handleResize() {
+    if (this.pointerAction) this.pointerCancel(0, 0, "touch");
+    this.pointer = null;
     this.cancelFrameRequest();
     this.tapFeedback = null;
     this.debugMenuOpen = false;
     this.mapTiles = [];
     this.layout = {};
-    this.invalidateTerrainCache({ releaseGrid: true, releaseAmbient: true });
+    const retainGrid = this.currentScene === "trench" && this.gridCache?.bitmap &&
+      this.gridCache.compatibilityKey === this.gridCacheCompatibilityKey(this.activeTrench, this.trenchLayout().grid);
+    this.invalidateTerrainCache({ releaseGrid: !retainGrid, releaseAmbient: !retainGrid });
     this.trenchScene.handleResize();
     this.cleaningScene.handleResize();
     this.siteScene.handleResize();
@@ -308,14 +312,15 @@ window.SceneManager = class SceneManager {
     const panelWidth = Math.min(340, width - 24);
     const panelHeight = Math.min(280, height - 68);
     const panel = {
-      x: Math.max(12, width - panelWidth - 12),
+      x: Math.max(12, width - panelWidth - 12 - (height < 380 ? this.display?.screenInset || 0 : 0)),
       y: Math.max(12, button.y - panelHeight - 6),
       width: panelWidth,
       height: panelHeight
     };
+    const quality = { lite: "Low", full: "Medium", high: "High" };
     const definitions = [
       { id: "depth", label: this.showDepthDebug ? "Depths: On" : "Depths: Off" },
-      { id: "performance", label: this.performanceMode === "full" ? "Performance: Full" : "Performance: Lite" },
+      { id: "performance", label: `Quality: ${quality[this.performanceMode]}` },
       { id: "smoothing", label: this.terrainSmoothingMode === "all" ? "Smooth A: All" : "Smooth B: Focus", disabled: this.performanceMode === "lite" },
       { id: "pillar", label: this.pillarRenderMode === "round" ? "Pillars A: Round" : "Pillars B: Merge", disabled: this.performanceMode === "lite" },
       { id: "ridge", label: this.ridgeDirectionMode === "current" ? "Ridges A: Current" : "Ridges B: High cut", disabled: this.performanceMode === "lite" },
@@ -405,13 +410,19 @@ window.SceneManager = class SceneManager {
       this.showDepthDebug = !this.showDepthDebug;
       this.debugMessage = this.showDepthDebug ? "Depth labels enabled." : "Depth labels hidden.";
     } else if (id === "performance") {
-      this.performanceMode = this.performanceMode === "full" ? "lite" : "full";
+      const next = { lite: "full", full: "high", high: "lite" }[this.performanceMode];
+      if (this.changeQuality) {
+        this.changeQuality(next);
+        this.debugMenuOpen = true;
+      } else this.performanceMode = next;
       this.invalidateTerrainCache({ releaseAmbient: true });
       this.trimEffectsForMode();
       this.siteScene.pipeline.presentationChanged();
-      this.debugMessage = this.performanceMode === "lite"
-        ? "Lite uses simple cells and edge shading."
-        : "Full restores smoothed terrain and curved shadows.";
+      this.debugMessage = {
+        lite: "Low uses simple cells and edge shading.",
+        full: "Medium keeps smooth terrain and sharp controls.",
+        high: "High matches the display with a 960 px minimum."
+      }[next];
     } else if (id === "smoothing") {
       this.terrainSmoothingMode = this.terrainSmoothingMode === "all" ? "focus" : "all";
       this.invalidateTerrainCache();
@@ -447,7 +458,7 @@ window.SceneManager = class SceneManager {
     if (!this.debugMenuOpen) return false;
     const option = (this.layout.debugOptions || []).find((entry) => this.pointIn(entry.bounds, x, y));
     if (option) {
-      if (option.disabled) this.debugMessage = "Switch Performance to Full before changing this terrain option.";
+      if (option.disabled) this.debugMessage = "Select Medium or High to change terrain details.";
       else this.activateDebugOption(option.id);
       this.requestFrame();
       return true;

@@ -1,37 +1,63 @@
 let sceneManager;
 let firstFramePresented = false;
-let activeCanvasDensity = 1;
 let canvasResizeObserver = null;
 let densityQuery = null;
+let resizeFrame = null;
+let calibrating = false;
+let calibrationController = null;
+let calibrationSize;
+let disposed = false;
 
 function getCanvasSize() {
-  const shell = document.getElementById("game-shell");
-  const maxWidth = window.GameConfig.canvas.maxWidth;
-  const availableWidth = Math.max(280, shell.clientWidth || maxWidth);
-  const canvasWidth = Math.min(maxWidth, availableWidth);
-  const isCompactViewport = window.innerWidth <= window.GameConfig.canvas.compactBreakpoint;
-  const isNarrowPortrait = isCompactViewport && window.innerHeight > window.innerWidth;
-  const aspectRatio = isNarrowPortrait
-    ? window.GameConfig.canvas.portraitAspectRatio
-    : isCompactViewport
-      ? window.GameConfig.canvas.compactAspectRatio
-      : window.GameConfig.canvas.aspectRatio;
-
-  return {
-    width: Math.round(canvasWidth),
-    height: Math.round(canvasWidth / aspectRatio)
-  };
+  const area = document.getElementById("game-area");
+  const cssWidth = area.clientWidth || window.innerWidth;
+  const cssHeight = area.clientHeight || window.innerHeight;
+  // Keep a usable logical workbench even in a very small split-screen view.
+  const landscape = cssWidth / cssHeight >= 1.45;
+  const scale = landscape ? Math.max(1, 510 / cssWidth, 300 / cssHeight)
+    : Math.max(1, 320 / cssWidth, 440 / cssHeight);
+  return { width: Math.round(cssWidth * scale), height: Math.round(cssHeight * scale), cssWidth, cssHeight };
 }
 
-function getCanvasPixelDensity(size) {
-  const canvasConfig = window.GameConfig.canvas;
-  const deviceDensity = Math.max(1, window.devicePixelRatio || 1);
-  const compactDensity = Math.min(deviceDensity, canvasConfig.compactPixelDensity || 2);
-  const isCompactViewport = window.innerWidth <= canvasConfig.compactBreakpoint;
-  const pixelBudget = canvasConfig.maxCompactCanvasPixels || 1300000;
-  return isCompactViewport && size.width * size.height * compactDensity * compactDensity <= pixelBudget
-    ? compactDensity
-    : 1;
+function displaySettings(size, mode) {
+  const config = window.GameConfig.canvas;
+  const { width, height, cssWidth = width, cssHeight = height } = size;
+  const area = width * height;
+  const native = (window.devicePixelRatio || 1) * cssWidth / width;
+  const cap = Math.sqrt(config.maxDisplayPixels / area);
+  const compact = cssWidth <= config.compactBreakpoint;
+  const phone = Math.min(native, config.compactPixelDensity);
+  const standard = compact && area * phone * phone <= config.maxCompactCanvasPixels
+    ? phone : Math.min(cssWidth / width, Math.sqrt(config.desktopGamePixels / area));
+  const high = Math.max(native, config.highMinimumEdge / Math.min(width, height));
+  const target = mode === "high" ? high : mode === "lite" ? standard : native;
+  // p5 truncates canvas dimensions. Choose a common scale that gives both
+  // rounded dimensions without stretching either axis or exceeding the cap.
+  const rounded = (edge) => {
+    const pixels = Math.round(edge * target);
+    const ratio = pixels / edge;
+    return edge * ratio < pixels ? ratio * (1 + Number.EPSILON) : ratio;
+  };
+  const density = Math.min(cap, Math.max(rounded(width), rounded(height)));
+  return { ...size, mode, density, gameDensity: mode === "full" ? Math.min(density, standard) : density };
+}
+
+function applyDisplay(manager, mode) {
+  const next = displaySettings(getCanvasSize(), mode);
+  next.screenInset = document.getElementById("screen-toggle").hidden ? 0 : Math.ceil(44 * next.width / next.cssWidth);
+  const previous = manager.display;
+  if (previous && Object.keys(next).every((key) => previous[key] === next[key])) return false;
+  manager.performanceMode = mode;
+  manager.display = next;
+  if (pixelDensity() !== next.density) {
+    // pixelDensity also resizes the old surface. Avoid allocating a portrait
+    // density on a previous, potentially enormous desktop canvas.
+    if (width !== 1 || height !== 1) resizeCanvas(1, 1, true);
+    pixelDensity(next.density);
+  }
+  if (width !== next.width || height !== next.height) resizeCanvas(next.width, next.height, true);
+  if (previous) manager.handleResize();
+  return true;
 }
 
 function watchDisplayDensity() {
@@ -45,6 +71,57 @@ function displayDensityChanged() {
   windowResized();
 }
 
+function installFullscreen() {
+  const shell = document.getElementById("game-shell");
+  const button = document.getElementById("screen-toggle");
+  const help = document.getElementById("screen-help");
+  const standalone = window.matchMedia("(display-mode: standalone)");
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const supported = document.fullscreenEnabled && shell.requestFullscreen;
+  const active = () => document.fullscreenElement === shell;
+  const sync = () => {
+    button.hidden = standalone.matches || navigator.standalone || (!supported && !ios);
+    const label = active() ? "Exit fullscreen" : supported ? "Enter fullscreen" : "Add to Home Screen";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(active()));
+    windowResized();
+  };
+  if (ios) document.getElementById("screen-instructions").textContent =
+    "In Safari, tap Share, then Add to Home Screen. Open Dig Site from your Home Screen before starting a dig. It opens a separate session. Your current dig stays in this tab.";
+  button.addEventListener("click", async () => {
+    try {
+      if (active()) await document.exitFullscreen();
+      else if (supported) await shell.requestFullscreen();
+      else help.showModal();
+    } catch {
+      if (!active()) help.showModal();
+    }
+    sync();
+  });
+  document.addEventListener("fullscreenchange", sync);
+  standalone.addEventListener("change", sync);
+  sync();
+}
+
+function startGame(mode, report) {
+  if (disposed) return;
+  sceneManager = new window.SceneManager(window.GameConfig);
+  window.sceneManager = sceneManager;
+  sceneManager.calibration = report;
+  applyDisplay(sceneManager, mode);
+  sceneManager.changeQuality = (quality) => {
+    applyDisplay(sceneManager, quality);
+    window.GraphicsCalibration.save(quality, "manual");
+  };
+  sceneManager.previewBootTracking = true;
+  window.GameBoot?.resourceLoaded();
+  calibrating = false;
+  sceneManager.siteScene.prepare();
+  redraw();
+}
+
 function setup() {
   try {
     window.GameConfigValidator.validate(window.GameConfig, {
@@ -54,44 +131,45 @@ function setup() {
     window.GameBoot?.resourceFailed("Game configuration");
     throw error;
   }
-
-  const size = getCanvasSize();
-  activeCanvasDensity = getCanvasPixelDensity(size);
-  const canvas = createCanvas(size.width, size.height);
-  // p5 creates a new renderer using the display DPR. Apply the budget to that
-  // renderer so a cold launch gets the same backing store as a later resize.
-  if (pixelDensity() !== activeCanvasDensity) pixelDensity(activeCanvasDensity);
-  canvas.parent("game-shell");
+  const saved = window.GraphicsCalibration.read();
+  const canvas = createCanvas(1, 1);
+  canvas.parent("game-area");
   canvas.elt.setAttribute("aria-label", "Archaeology excavation and artefact cleaning game");
   noLoop();
-
-  sceneManager = new window.SceneManager(window.GameConfig);
-  window.sceneManager = sceneManager;
-  sceneManager.previewBootTracking = true;
-  window.GameBoot?.addResources(sceneManager.trenches.length);
-  sceneManager.siteScene.prepare();
-  // Removing the boot overlay can change the flex shell's measured width.
-  // Follow the actual host size as well as browser-window resize events.
+  window.GameBoot?.addResources(1 + window.GameConfig.trenches.length);
+  installFullscreen();
   if (typeof ResizeObserver === "function") {
-    canvasResizeObserver = new ResizeObserver(() => {
-      const next = getCanvasSize();
-      if (next.width !== width || next.height !== height || getCanvasPixelDensity(next) !== activeCanvasDensity) windowResized();
-      else if (sceneManager.currentScene === "site") sceneManager.requestFrame();
-    });
-    canvasResizeObserver.observe(document.getElementById("game-shell"));
+    canvasResizeObserver = new ResizeObserver(windowResized);
+    canvasResizeObserver.observe(document.getElementById("game-area"));
   }
   watchDisplayDensity();
   window.addEventListener("pagehide", (event) => {
+    calibrationController?.abort();
     if (event.persisted) return;
+    disposed = true;
     canvasResizeObserver?.disconnect();
     densityQuery?.removeEventListener("change", displayDensityChanged);
-    sceneManager.releaseInventory();
-    sceneManager.releaseProfile();
-    sceneManager.siteScene.dispose();
-    sceneManager.terrainPipeline.dispose();
+    sceneManager?.releaseInventory();
+    sceneManager?.releaseProfile();
+    sceneManager?.siteScene.dispose();
+    sceneManager?.terrainPipeline.dispose();
   });
   installCanvasPointerEvents(canvas.elt);
-  redraw();
+  if (saved) {
+    startGame(saved.mode, saved);
+    return;
+  }
+  calibrating = true;
+  calibrationSize = { ...getCanvasSize(), dpr: window.devicePixelRatio };
+  document.getElementById("game-loading-status").textContent = "Checking graphics quality…";
+  calibrationController = new AbortController();
+  window.GraphicsCalibration.run(applyDisplay, calibrationController.signal).then((report) => {
+    if (disposed) return;
+    const override = window.GraphicsCalibration.read();
+    if (override?.source === "manual") return startGame(override.mode, override);
+    if (report.reliable) window.GraphicsCalibration.save(report.mode, "automatic");
+    startGame(report.mode, report);
+  });
 }
 
 function canvasPointFromEvent(canvas, event) {
@@ -107,6 +185,7 @@ function installCanvasPointerEvents(canvas) {
   const sourceFor = (event) => event.pointerType === "mouse" ? "mouse" : "touch";
 
   canvas.addEventListener("pointerdown", (event) => {
+    if (!firstFramePresented || capturedPointerId !== null) return;
     if (event.button !== undefined && event.button !== 0) return;
     const point = canvasPointFromEvent(canvas, event);
     capturedPointerId = event.pointerId;
@@ -116,6 +195,7 @@ function installCanvasPointerEvents(canvas) {
   });
 
   canvas.addEventListener("pointermove", (event) => {
+    if (!firstFramePresented) return;
     const point = canvasPointFromEvent(canvas, event);
     if (capturedPointerId === event.pointerId) {
       sceneManager.pointerMove(point.x, point.y, sourceFor(event));
@@ -138,11 +218,12 @@ function installCanvasPointerEvents(canvas) {
   canvas.addEventListener("pointerup", (event) => finishPointer(event));
   canvas.addEventListener("pointercancel", (event) => finishPointer(event, true));
   canvas.addEventListener("pointerleave", () => {
-    if (capturedPointerId === null) sceneManager.pointerLeave();
+    if (firstFramePresented && capturedPointerId === null) sceneManager.pointerLeave();
   });
 }
 
 function draw() {
+  if (!sceneManager || calibrating) return;
   sceneManager.draw();
   if (!firstFramePresented && sceneManager.siteScene.isReady()) {
     firstFramePresented = true;
@@ -151,11 +232,17 @@ function draw() {
 }
 
 function windowResized() {
-  const size = getCanvasSize();
-  const nextDensity = getCanvasPixelDensity(size);
-  activeCanvasDensity = nextDensity;
-  if (pixelDensity() !== nextDensity) pixelDensity(nextDensity);
-  if (width !== size.width || height !== size.height) resizeCanvas(size.width, size.height, true);
-  sceneManager.handleResize();
-  redraw();
+  if (calibrating) {
+    const size = getCanvasSize();
+    if (size.cssWidth !== calibrationSize.cssWidth || size.cssHeight !== calibrationSize.cssHeight ||
+        window.devicePixelRatio !== calibrationSize.dpr) calibrationController.abort();
+    return;
+  }
+  if (!sceneManager || resizeFrame !== null || disposed) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = null;
+    if (!applyDisplay(sceneManager, sceneManager.performanceMode)) return;
+    sceneManager.siteScene.sceneChanged();
+    sceneManager.requestFrame();
+  });
 }
