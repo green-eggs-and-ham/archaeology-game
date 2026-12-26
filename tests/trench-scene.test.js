@@ -37,14 +37,14 @@ test("the debug ridge control toggles direction while retaining compatible terra
   assert.equal(scene.terrainWorkerDesiredKey, null);
 });
 
-test("all eight diagnostics live in a two-column overlay without reserving scene space", () => {
+test("all nine diagnostics live in a two-column overlay without reserving scene space", () => {
   const scene = manager();
   sandbox.width = 600;
   sandbox.height = 400;
   scene.debugMenuOpen = true;
   const debug = scene.debugMenuLayout();
-  assert.equal(debug.options.length, 8);
-  assert.deepEqual(Array.from(debug.options, (entry) => entry.id), ["depth", "performance", "smoothing", "pillar", "ridge", "water", "map", "iso-pause"]);
+  assert.equal(debug.options.length, 9);
+  assert.deepEqual(Array.from(debug.options, (entry) => entry.id), ["depth", "performance", "smoothing", "pillar", "ridge", "water", "map", "iso-pause", "telemetry"]);
   assert.equal(debug.button.width, 44);
   assert.equal(debug.button.height, 44);
   debug.options.forEach((option) => {

@@ -75,6 +75,19 @@ window.SceneManager = class SceneManager {
   }
 
   draw() {
+    const recorder = this.telemetry;
+    if (!recorder) return this.drawScene();
+    recorder.beginDraw();
+    let finished = false;
+    try {
+      this.drawScene();
+      finished = true;
+    } finally {
+      recorder.endDraw(finished);
+    }
+  }
+
+  drawScene() {
     // A direct p5 redraw (for example after a discrete button press or resize)
     // satisfies any queued pointer/effect frame. Consume it here so the old
     // callback cannot repaint the whole scene again on the following frame.
@@ -88,7 +101,8 @@ window.SceneManager = class SceneManager {
     this.drawCustomPointer();
   }
 
-  requestFrame() {
+  requestFrame(reason) {
+    this.telemetry?.request(reason);
     this.frameStats ||= {
       requests: 0,
       coalesced: 0,
@@ -112,6 +126,7 @@ window.SceneManager = class SceneManager {
       this.frameRequestHandle = null;
       this.frameRequestKind = null;
       this.frameStats.presented += 1;
+      this.telemetry?.callback();
       if (typeof redraw === "function") redraw();
     };
     if (typeof requestAnimationFrame === "function") {
@@ -310,7 +325,7 @@ window.SceneManager = class SceneManager {
     };
     if (!this.debugMenuOpen) return { button, panel: null, options: [] };
     const panelWidth = Math.min(340, width - 24);
-    const panelHeight = Math.min(280, height - 68);
+    const panelHeight = Math.min(298, height - 68);
     const panel = {
       x: Math.max(12, width - panelWidth - 12 - (height < 380 ? this.display?.screenInset || 0 : 0)),
       y: Math.max(12, button.y - panelHeight - 6),
@@ -330,10 +345,10 @@ window.SceneManager = class SceneManager {
     ];
     const inset = 10;
     const gap = 6;
-    const top = panel.y + 34;
+    const top = panel.y + 42;
     const footerHeight = 58;
     const optionRows = Math.ceil(definitions.length / 2);
-    const rowHeight = Math.max(26, (panel.height - 34 - footerHeight - inset - gap * (optionRows - 1)) / optionRows);
+    const rowHeight = Math.max(24, (panel.height - 42 - footerHeight - inset - gap * (optionRows - 1)) / optionRows);
     const columnWidth = (panel.width - inset * 2 - gap) / 2;
     const options = definitions.map((entry, index) => ({
       ...entry,
@@ -344,6 +359,10 @@ window.SceneManager = class SceneManager {
         height: rowHeight
       }
     }));
+    options.push({
+      id: "telemetry", label: this.telemetry ? "Telemetry · On" : "Telemetry",
+      bounds: { x: panel.x + panel.width - 123, y: panel.y + 4, width: 113, height: 33 }
+    });
     return { button, panel, options };
   }
 
@@ -359,7 +378,7 @@ window.SceneManager = class SceneManager {
       textAlign(LEFT, TOP);
       textStyle(BOLD);
       textSize(Math.max(11, Math.min(15, debug.panel.width * 0.045)));
-      text("DEBUG CONTROLS", debug.panel.x + 11, debug.panel.y + 9);
+      text("DEBUG CONTROLS", debug.panel.x + 11, debug.panel.y + 13);
       textStyle(NORMAL);
       debug.options.forEach((option) => {
         this.renderer.button(
@@ -406,7 +425,13 @@ window.SceneManager = class SceneManager {
   }
 
   activateDebugOption(id) {
-    if (id === "depth") {
+    if (id === "telemetry") {
+      this.debugMenuOpen = false;
+      // Opening a modal over a pressed canvas can steal pointerup or
+      // send the same tap through to the panel's Close button.
+      if (this.pointer?.pressed) this.openTelemetryOnRelease = true;
+      else this.telemetryPanel?.open();
+    } else if (id === "depth") {
       this.showDepthDebug = !this.showDepthDebug;
       this.debugMessage = this.showDepthDebug ? "Depth labels enabled." : "Depth labels hidden.";
     } else if (id === "performance") {
@@ -452,6 +477,7 @@ window.SceneManager = class SceneManager {
   handleDebugPointerStart(x, y) {
     if (this.layout.debugButton && this.pointIn(this.layout.debugButton, x, y)) {
       this.debugMenuOpen = !this.debugMenuOpen;
+      this.telemetryPanel?.boundary(this.debugMenuOpen ? "debug" : "resume");
       this.requestFrame();
       return true;
     }
@@ -459,11 +485,16 @@ window.SceneManager = class SceneManager {
     const option = (this.layout.debugOptions || []).find((entry) => this.pointIn(entry.bounds, x, y));
     if (option) {
       if (option.disabled) this.debugMessage = "Select Medium or High to change terrain details.";
-      else this.activateDebugOption(option.id);
+      else {
+        this.telemetry?.note("debug", option.id);
+        this.activateDebugOption(option.id);
+        this.telemetryPanel?.boundary("debug");
+      }
       this.requestFrame();
       return true;
     }
     this.debugMenuOpen = false;
+    this.telemetryPanel?.boundary("resume");
     this.requestFrame();
     return true;
   }
@@ -499,6 +530,7 @@ window.SceneManager = class SceneManager {
     if (this.currentScene === "trench" && this.activeTrench !== trench) this.trenchScene.leave();
     this.activeTrench = trench;
     this.currentScene = "trench";
+    this.telemetry?.boundary("scene");
     this.siteScene.sceneChanged();
     this.tool = "scoop";
     this.activeArtefactCoach = this.artefactCoaches?.get(trench.id || trench) || null;
@@ -643,6 +675,13 @@ window.SceneManager = class SceneManager {
 
   pointerEnd(x, y, source = "mouse") {
     this.pointer = { x, y, source, pressed: false };
+    if (this.openTelemetryOnRelease) {
+      this.openTelemetryOnRelease = false;
+      this.tapFeedback = this.pointer = null;
+      this.telemetryPanel?.open();
+      this.requestFrame();
+      return;
+    }
     if (this.currentScene === "cleaning") {
       this.cleaningScene.pointerEnd(x, y);
       if (source === "touch") this.pointer = null;
@@ -656,6 +695,10 @@ window.SceneManager = class SceneManager {
   }
 
   pointerCancel(x, y, source = "mouse") {
+    if (this.openTelemetryOnRelease) {
+      this.openTelemetryOnRelease = false;
+      this.telemetryPanel?.boundary("resume");
+    }
     if (this.currentScene === "cleaning") {
       this.cleaningScene.pointerCancel();
       this.pointer = source === "touch" ? null : { x, y, source, pressed: false };

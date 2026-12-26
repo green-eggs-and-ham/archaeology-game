@@ -91,6 +91,8 @@
 
     invalidateTerrainCache(options = {}) {
       const { releaseGrid = false, releaseAmbient = false } = options;
+      this.host.telemetry?.dropped(this.terrainWorkerPending, "invalidated");
+      this.host.telemetry?.dropped(this.terrainWorkerResult, "invalidated");
       if (releaseGrid) {
         this.releaseCanvasBuffer(this.gridCache);
         this.gridCache = null;
@@ -134,6 +136,8 @@
 
     disableTerrainWorker() {
       if (this.terrainWorkerDisabled) return;
+      this.host.telemetry?.dropped(this.terrainWorkerActive, "failed");
+      this.host.telemetry?.dropped(this.terrainWorkerPending, "cancelled");
       this.terrainWorkerDisabled = true;
       this.terrainStats.workerFallbacks += 1;
       if (this.terrainWorker) this.terrainWorker.terminate();
@@ -197,6 +201,7 @@
     requestWorkerTerrain(key, trench, grid) {
       this.terrainWorkerDesiredKey = key;
       if (this.terrainWorkerResult && this.terrainWorkerResult.key !== key) {
+        this.host.telemetry?.dropped(this.terrainWorkerResult, "unpresented");
         if (this.terrainWorkerResult.bitmap?.close) this.terrainWorkerResult.bitmap.close();
         this.terrainWorkerResult = null;
         this.terrainStats.workerStaleResults += 1;
@@ -212,7 +217,9 @@
         terrainRevision: trench.terrainRevision ?? trench.visualRevision ?? 0,
         grid: { ...grid }
       };
+      this.host.telemetry?.queued(request);
       if (this.terrainWorkerActive) {
+        this.host.telemetry?.dropped(this.terrainWorkerPending, "superseded");
         this.terrainWorkerPending = request;
         return true;
       }
@@ -222,9 +229,14 @@
 
     dispatchTerrainWorkerRequest(request) {
       if (!this.terrainWorker || !request) return;
+      const began = this.host.telemetry?.now();
       const payload = request.type === "render-terrain"
         ? request
         : this.terrainWorkerPayload(request.key, request.trench, request.grid);
+      if (this.host.telemetry) {
+        payload.measure = true;
+        this.host.telemetry.sent(payload, request.trench || this.host.activeTrench, began, "worker", request.queuedMs);
+      }
       this.terrainWorkerActive = payload;
       // A cold High frame can create a local shadow surface even while an
       // existing worker is idle. The worker owns subsequent shadows.
@@ -254,6 +266,7 @@
       const active = this.terrainWorkerActive;
       this.terrainWorkerActive = null;
       if (result?.type === "terrain-error") {
+        this.host.telemetry?.result(active, result, "failed");
         this.disableTerrainWorker();
         return;
       }
@@ -263,11 +276,13 @@
       this.terrainStats.workerLastLatencyMs = active
         ? this.host.terrainTimingNow() - active.requestedAt
         : result.timings?.total || 0;
-      if (this.terrainWorkerRequestIsCurrent(result)) {
+      const current = this.terrainWorkerRequestIsCurrent(result);
+      this.host.telemetry?.result(active, result, current ? "received" : "discarded", this.terrainStats.workerLastLatencyMs);
+      if (current) {
         if (this.terrainWorkerResult?.bitmap?.close) this.terrainWorkerResult.bitmap.close();
         this.terrainWorkerResult = result;
         if (result.stats) Object.assign(this.terrainStats, result.stats);
-        this.host.requestFrame();
+        this.host.requestFrame("terrain");
       } else {
         if (result.bitmap?.close) result.bitmap.close();
         this.terrainStats.workerStaleResults += 1;
@@ -275,6 +290,7 @@
       const pending = this.terrainWorkerPending;
       this.terrainWorkerPending = null;
       if (this.terrainWorkerRequestIsCurrent(pending)) this.dispatchTerrainWorkerRequest(pending);
+      else this.host.telemetry?.dropped(pending, "superseded");
     }
 
     updateCanvasPixelStats() {
@@ -298,6 +314,7 @@
     }
 
     drawGridCache(grid) {
+      if (this.host.telemetry) this.host.telemetry.path = "cache";
       this.renderWorkerExcavationGrid(this.host.activeTrench, grid, this.gridCache);
     }
 
@@ -306,15 +323,20 @@
     acceptGrid(trench, grid, key, compatibilityKey, result) {
       this.releaseCanvasBuffer(this.gridCache);
       this.gridCache = {
-        key, compatibilityKey, bitmap: result.bitmap,
+        key, compatibilityKey, bitmap: result.bitmap, path: "worker", jobId: result.jobId, revision: trench.terrainRevision,
         pixelWidth: result.bitmap.width, pixelHeight: result.bitmap.height
       };
+      this.host.telemetry?.adopted(this.gridCache, result);
       this.renderWorkerExcavationGrid(trench, grid, result);
       this.updateCanvasPixelStats();
     }
 
     renderLocalGrid(trench, grid, key, compatibilityKey, mode = this.host.performanceMode) {
+      const began = this.host.telemetry?.now();
       const request = this.terrainWorkerPayload(key, trench, grid);
+      const path = mode !== this.host.performanceMode ? "preview" :
+        mode !== "lite" && !this.terrainWorkerSupported() ? "fallback" : "local";
+      this.host.telemetry?.sent(request, trench, began, path);
       request.performanceMode = mode;
       const cache = this.ensureGridCacheSurface(grid);
       const engine = root.TerrainGraphics.createEngine();
@@ -322,7 +344,9 @@
       const result = engine.render(request, cache.bitmap);
       this.ambientBuffer = engine.ambientBuffer;
       Object.assign(this.terrainStats, result.stats);
-      Object.assign(cache, { key, compatibilityKey });
+      Object.assign(cache, { key, compatibilityKey, path, jobId: request.jobId, revision: trench.terrainRevision });
+      this.host.telemetry?.result(request, result, path);
+      this.host.telemetry?.adopted(cache, request);
       this.renderWorkerExcavationGrid(trench, grid, { ...result, bitmap: cache.bitmap });
       this.updateCanvasPixelStats();
     }

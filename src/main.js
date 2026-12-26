@@ -56,7 +56,10 @@ function applyDisplay(manager, mode) {
     pixelDensity(next.density);
   }
   if (width !== next.width || height !== next.height) resizeCanvas(next.width, next.height, true);
-  if (previous) manager.handleResize();
+  if (previous) {
+    manager.handleResize();
+    manager.telemetryPanel?.boundary(previous.mode === mode ? "resize" : "quality");
+  }
   return true;
 }
 
@@ -115,6 +118,7 @@ function startGame(mode, report) {
     applyDisplay(sceneManager, quality);
     window.GraphicsCalibration.save(quality, "manual");
   };
+  sceneManager.telemetryPanel = new window.TelemetryPanel(sceneManager);
   sceneManager.previewBootTracking = true;
   window.GameBoot?.resourceLoaded();
   calibrating = false;
@@ -187,36 +191,45 @@ function installCanvasPointerEvents(canvas) {
   canvas.addEventListener("pointerdown", (event) => {
     if (!firstFramePresented || capturedPointerId !== null) return;
     if (event.button !== undefined && event.button !== 0) return;
+    sceneManager.telemetry?.inputStart(event);
     const point = canvasPointFromEvent(canvas, event);
     capturedPointerId = event.pointerId;
     canvas.setPointerCapture?.(event.pointerId);
     sceneManager.pointerStart(point.x, point.y, sourceFor(event));
+    sceneManager.telemetry?.inputEnd("down");
     event.preventDefault();
   });
 
   canvas.addEventListener("pointermove", (event) => {
-    if (!firstFramePresented) return;
+    if (!firstFramePresented || (capturedPointerId !== event.pointerId && event.pointerType !== "mouse")) return;
+    sceneManager.telemetry?.inputStart(event);
     const point = canvasPointFromEvent(canvas, event);
     if (capturedPointerId === event.pointerId) {
       sceneManager.pointerMove(point.x, point.y, sourceFor(event));
     } else if (event.pointerType === "mouse") {
       sceneManager.pointerHover(point.x, point.y);
     }
+    sceneManager.telemetry?.inputEnd("move");
     event.preventDefault();
   });
 
   const finishPointer = (event, cancelled = false) => {
     if (capturedPointerId !== event.pointerId) return;
+    sceneManager.telemetry?.inputStart(event);
     const point = canvasPointFromEvent(canvas, event);
     if (cancelled) sceneManager.pointerCancel(point.x, point.y, sourceFor(event));
     else sceneManager.pointerEnd(point.x, point.y, sourceFor(event));
-    if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     capturedPointerId = null;
+    if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    sceneManager.telemetry?.inputEnd(cancelled ? "cancel" : "up");
     event.preventDefault();
   };
 
   canvas.addEventListener("pointerup", (event) => finishPointer(event));
   canvas.addEventListener("pointercancel", (event) => finishPointer(event, true));
+  // WebKit can retarget pointerup to a newly opened modal. The canvas
+  // must relinquish that touch before the next tool press.
+  canvas.addEventListener("lostpointercapture", (event) => finishPointer(event, true));
   canvas.addEventListener("pointerleave", () => {
     if (firstFramePresented && capturedPointerId === null) sceneManager.pointerLeave();
   });

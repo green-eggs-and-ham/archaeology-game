@@ -1018,6 +1018,7 @@
   enterCleaningLab() {
     if (this.currentScene === "trench") this.trenchScene.leave();
     this.currentScene = "cleaning";
+    this.telemetry?.boundary("scene");
     this.pointerAction = null;
     this.siteScene?.sceneChanged();
     this.cleaningTool = TOOL.HAND;

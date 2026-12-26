@@ -52,6 +52,9 @@
     }
 
     enter(trench) {
+      // High draws its first grid locally. Load the worker during entry
+      // so the first brush stamp needn't wait for its scripts to load.
+      if (this.context.performanceMode === "high") this.terrainPipeline.ensureTerrainWorker();
       return this.context.selectTrench(trench);
     }
 

@@ -24,6 +24,11 @@ const scriptOrder = [
   "src/scenes/TrenchScene.js",
   "src/game/SceneManager.js",
   "src/game/Calibration.js",
+  "src/telemetry/Trace.js",
+  "src/telemetry/Metrics.js",
+  "src/telemetry/Recorder.js",
+  "src/telemetry/Recovery.js",
+  "src/telemetry/Panel.js",
   "src/main.js"
 ];
 

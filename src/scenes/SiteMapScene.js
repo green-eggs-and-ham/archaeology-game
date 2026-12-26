@@ -10,7 +10,10 @@
 
     prepare() { this.pipeline.prepareSite(); }
     isReady() { return this.pipeline.isReady(); }
-    changed(trench) { this.pipeline.changed(trench); }
+    changed(trench) {
+      this.host.telemetry?.edited(trench);
+      this.pipeline.changed(trench);
+    }
     gestureEnded() { this.pipeline.gestureEnded(); }
     excavationStarted() { this.pipeline.excavationStarted(); }
     sceneChanged() {
@@ -27,6 +30,7 @@
       host.pointerAction = null;
       host.debugMenuOpen = false;
       host.currentScene = "site";
+      host.telemetry?.boundary("scene");
       host.message = "Choose a trench to continue exploring.";
       host.messageTone = "neutral";
       this.prepare();
@@ -224,6 +228,7 @@
       if (record.fitKey !== target.key || !record.fitted) {
         // The background job usually supplies this exact fit. A resize only
         // filters cached colours; it never submits another terrain job.
+        const began = this.host.telemetry?.now();
         const graphics = root.TrenchPreviewGraphics;
         let source = graphics.filterSource(record.bitmap, record.levels || [], target);
         if (source === record.bitmap) {
@@ -241,6 +246,7 @@
         graphics.releaseImage(record.fitted);
         record.fitted = canvas;
         record.fitKey = target.key;
+        this.host.telemetry?.event("previewFit", tile.trench.id, this.host.telemetry.now() - began, target.width, target.height);
         if (this.pipeline.cache.get(record.trenchId) === record) this.pipeline.updateBitmapBytes();
       }
       context.save();
@@ -297,12 +303,13 @@
 
     drawHint() {
       const host = this.host;
-      const hint = "Tap a diamond to inspect a trench from above.";
+      const compact = host.telemetry && width < 430;
+      const hint = compact ? "Tap a trench." : "Tap a diamond to inspect a trench from above.";
       const hintMaxWidth = Math.max(120, width - 36);
       let hintSize = Math.max(9, Math.min(14, width * 0.017));
       textSize(hintSize);
       while (hintSize > 9 && textWidth(hint) > hintMaxWidth - 24) textSize(hintSize -= 0.5);
-      const hintWidth = Math.min(hintMaxWidth, Math.max(210, textWidth(hint) + 24));
+      const hintWidth = Math.min(hintMaxWidth, Math.max(compact ? 90 : 210, textWidth(hint) + 24));
       host.renderer.panel(18, height - 45, hintWidth, 30, "#e6d3a9");
       fill("#25444a");
       textAlign(LEFT, CENTER);

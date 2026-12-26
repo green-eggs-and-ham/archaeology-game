@@ -16,6 +16,7 @@ self.onmessage = (event) => {
   try {
     const canvas = terrainSurface(request.pixelWidth, request.pixelHeight);
     const result = self.TerrainGraphics.render(request, canvas, terrainEngine);
+    const beforeTransfer = request.measure && performance.now();
     const bitmap = canvas.transferToImageBitmap();
     self.postMessage({
       type: "terrain-result",
@@ -24,6 +25,7 @@ self.onmessage = (event) => {
       bitmap,
       sourcePixelWidth: request.pixelWidth,
       sourcePixelHeight: request.pixelHeight,
+      transferMs: request.measure ? performance.now() - beforeTransfer : undefined,
       timings: result.timings,
       stats: result.stats
     }, [bitmap]);

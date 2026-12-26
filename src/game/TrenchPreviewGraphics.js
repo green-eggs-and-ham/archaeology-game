@@ -99,6 +99,46 @@
     return rect.left === Infinity ? { left: 0, top: 0, right: 0, bottom: 0 } : rect;
   }
 
+  // All scanlines use the same horizontal filter. Compute fractional
+  // coverage once per fit and keep it in source order for identical rounding.
+  function horizontalFilter(spans, left, right) {
+    const offsets = new Uint32Array(right - left + 1);
+    const starts = new Uint32Array(right - left);
+    for (let x = left; x < right; x++) {
+      const start = Math.floor(spans[x][0]);
+      starts[x - left] = start * 4;
+      offsets[x - left + 1] = offsets[x - left] + Math.max(0, Math.ceil(spans[x][1]) - start);
+    }
+    const weights = new Float64Array(offsets[right - left]);
+    for (let x = left; x < right; x++) {
+      const [from, to] = spans[x];
+      let i = offsets[x - left];
+      for (let sx = Math.floor(from); sx < to; sx++) {
+        weights[i++] = Math.min(to, sx + 1) - Math.max(from, sx);
+      }
+    }
+    return { offsets, starts, weights };
+  }
+
+  function filterRow(data, row, filter, output) {
+    const { offsets, starts, weights } = filter;
+    for (let x = 0; x < starts.length; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      let src = row + starts[x];
+      for (let i = offsets[x]; i < offsets[x + 1]; i++, src += 4) {
+        const mass = weights[i] * data[src + 3];
+        r += mass * data[src];
+        g += mass * data[src + 1];
+        b += mass * data[src + 2];
+        a += mass;
+      }
+      output[4 * x] = r;
+      output[4 * x + 1] = g;
+      output[4 * x + 2] = b;
+      output[4 * x + 3] = a;
+    }
+  }
+
   // Resolve to integer backing pixels. Some Canvas implementations round the
   // fractional destination of drawImage even with high-quality filtering.
   function* fitPreview(source, target, canvas, previous, dirty) {
@@ -122,27 +162,21 @@
     const xs = sampleSpans(w, source.width, target.width, target.phaseX, target.filterX);
     const ys = sampleSpans(h, source.height, target.height, target.phaseY, target.filterY);
     const area = source.width / target.width * source.height / target.height * target.filterX * target.filterY;
-    const horizontal = new Float64Array(4 * (rightPixel - leftPixel)), sums = new Float64Array(horizontal.length);
-    let lastRow = -1;
+    const filter = horizontalFilter(xs, leftPixel, rightPixel);
+    const sums = new Float64Array(4 * (rightPixel - leftPixel));
+    // Adjacent output rows can overlap by several input rows on High.
+    // Cache only the overlap, never a second full image.
+    const overlap = 1 + Math.ceil(source.height / target.height * (target.filterY - 1));
+    const rows = Array.from({ length: overlap }, () => ({ sy: -1, data: new Float64Array(sums.length) }));
     for (let y = topPixel; y < bottomPixel; y++) {
       sums.fill(0);
       const [top, bottom] = ys[y];
       for (let sy = Math.floor(top); sy < bottom; sy++) {
-        if (sy !== lastRow) {
-          lastRow = sy;
-          horizontal.fill(0);
-          for (let x = leftPixel; x < rightPixel; x++) {
-            const [left, right] = xs[x];
-            const i = (x - leftPixel) * 4;
-            for (let sx = Math.floor(left); sx < right; sx++) {
-              const index = (sy * source.width + sx) * 4;
-              const mass = (Math.min(right, sx + 1) - Math.max(left, sx)) * source.data[index + 3];
-              horizontal[i] += mass * source.data[index];
-              horizontal[i + 1] += mass * source.data[index + 1];
-              horizontal[i + 2] += mass * source.data[index + 2];
-              horizontal[i + 3] += mass;
-            }
-          }
+        const row = rows[sy % overlap];
+        const horizontal = row.data;
+        if (row.sy !== sy) {
+          row.sy = sy;
+          filterRow(source.data, sy * source.width * 4, filter, horizontal);
         }
         const weight = Math.min(bottom, sy + 1) - Math.max(top, sy);
         for (let i = 0; i < sums.length; i++) sums[i] += horizontal[i] * weight;

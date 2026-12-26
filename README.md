@@ -9,6 +9,7 @@ A lightweight p5.js archaeology game proof of concept, designed to be embedded i
 - `src/` — game logic split into modules
   - `main.js` — responsive p5 canvas lifecycle and pointer forwarding
   - `game/` — domain models, catalogue validation, rendering helpers, terrain pipeline, and scene coordination
+  - `telemetry/` — optional local performance recording, recovery and export
   - `scenes/` — scene-specific layout, drawing, and pointer behavior
 - `assets/` — image and sound assets
 - `data/game-config.js` — authoritative gameplay, presentation, and artefact catalogue configuration
@@ -41,6 +42,10 @@ Open **•••** in the bottom-right corner and tap **Quality** to cycle throu
 First launch runs a short digging and cleaning check targeting 60 FPS. The game remembers the selected preset locally when storage is available. A manual choice takes priority. Detail stays fixed throughout play. If High feels slow, try Medium. [Performance measurements and reproduction steps](docs/display-performance.md)
 
 The excavation grid stays square on rotation. Short landscape screens place the collected finds, water and cleaning mat side by side. Finish a stroke or drop a find before rotating if you want the action to complete. An interrupted drag returns to its starting location.
+
+## Recording a stutter
+
+Open **••• → Telemetry → Start recording**. Play normally and tap **Mark stutter** when something feels slow. Use **••• → Telemetry → Stop & review** to see active FPS, 1% lows and input and terrain delays. Share or download the JSON before clearing it. Recording is off by default and stays local. See [the phone test and export guide](docs/stutter-telemetry.md) for sensitivity rules, recovery and timing definitions.
 
 ## Checks
 

@@ -185,6 +185,7 @@
       this.clearWatchdog();
       const trench = this.host.trenches.find((item) => item.id === request.trenchId);
       if (trench) this.dirty.add(trench);
+      this.host.telemetry?.previewResult(request, "cancelled", this.fallbackJob, this.now() - request.queuedAt);
       this.stats.cancelledJobs += 1;
       this.lastCancelledJobId = request.jobId;
       this.stats.lastCancelledComputeMs = 0;
@@ -244,6 +245,7 @@
       };
       this.active = request;
       const worker = this.ensureWorker();
+      this.host.telemetry?.preview(request, entry.trench, worker ? "worker" : "fallback");
       if (worker) {
         try {
           this.stats.workerDispatches += 1;
@@ -281,6 +283,7 @@
           } else this.fallbackTimer = this.setTimer(advance, 0);
         } catch (error) {
           this.releaseFallback();
+          this.host.telemetry?.previewResult(request, "fallback-error");
           this.lastError = String(error);
           this.active = null;
           this.pending.clear();
@@ -312,6 +315,7 @@
       const active = this.active;
       this.active = null;
       if (active) {
+        this.host.telemetry?.previewResult(active, "failed");
         const trench = this.host.trenches.find((item) => item.id === active.trenchId);
         if (trench) this.pending.set(trench.id, { trench, origin: active.origin, queuedAt: active.queuedAt });
       }
@@ -326,6 +330,7 @@
 
     receive(result) {
       if (result?.type === "preview-cancelled") {
+        this.host.telemetry?.previewResult(result, "acknowledged", result);
         if (!this.disposed && result.jobId === this.lastCancelledJobId) {
           this.stats.lastCancelledComputeMs = result.computeMs;
           this.stats.retainedBytes = result.retainedBytes;
@@ -334,6 +339,7 @@
         return;
       }
       if (this.disposed || result?.jobId !== this.active?.jobId) {
+        this.host.telemetry?.previewResult(result, "late", result);
         this.releaseResult(result);
         if (result?.bitmap) this.stats.staleResults += 1;
         return;
@@ -355,7 +361,11 @@
       this.stats.terrainRebuilds += result.rebuilt ? 1 : 0;
       this.stats.compositions += 1;
       const trench = this.host.trenches.find((item) => item.id === result.trenchId);
-      if (trench && result.key === this.identity(trench).preview) {
+      const current = trench && result.key === this.identity(trench).preview;
+      this.host.telemetry?.previewResult(result, current ? "accepted" : "discarded", result, this.stats.lastLatencyMs);
+      if (current) {
+        result.terrainRevision = active.terrainRevision;
+        result.visualRevision = active.visualRevision;
         this.releaseResult(this.cache.get(trench.id));
         this.cache.set(trench.id, result);
         this.dirty.delete(trench);
@@ -363,7 +373,7 @@
           this.bootCounted.add(trench.id);
           root.GameBoot?.resourceLoaded();
         }
-        if (this.host.currentScene === "site" || this.host.debugMenuOpen) this.host.requestFrame();
+        if (this.host.currentScene === "site" || this.host.debugMenuOpen) this.host.requestFrame("preview");
       } else {
         this.releaseResult(result);
         this.stats.staleResults += 1;

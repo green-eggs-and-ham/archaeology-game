@@ -844,3 +844,28 @@ test("a 768px High preview scales the height field and filters without gaps", ()
   assert.deepEqual(Array.from(step.value.levels, level => level.width), [384, 192, 96, 48, 24, 12]);
   engine.dispose();
 });
+
+test("overlapping High filter rows match direct area integration across fractional edges", () => {
+  const source = { width: 32, height: 16, data: new Uint8ClampedArray(32 * 16 * 4) };
+  for (let i = 0; i < source.data.length; i++) source.data[i] = (i * 29 + (i >> 4) * 57) % 256;
+  const target = { width: 17.32, height: 8.66, phaseX: 0.13, phaseY: 0.88, filterX: 1.28, filterY: 2.7 };
+  const output = canvasFactory();
+  for (const _ of graphics.fitPreview(source, target, output)) { /* exhaust the generator */ }
+  const dx = source.width / target.width, dy = source.height / target.height;
+  for (let y = 0; y < output.height; y++) for (let x = 0; x < output.width; x++) {
+    const cx = (x + 0.5 - target.phaseX) * dx, cy = (y + 0.5 - target.phaseY) * dy;
+    const rx = target.filterX * dx / 2, ry = target.filterY * dy / 2;
+    const total = [0, 0, 0, 0];
+    for (let j = 0; j < source.height; j++) for (let i = 0; i < source.width; i++) {
+      const area = Math.max(0, Math.min(cx + rx, i + 1) - Math.max(cx - rx, i)) *
+        Math.max(0, Math.min(cy + ry, j + 1) - Math.max(cy - ry, j));
+      const offset = (j * source.width + i) * 4;
+      const mass = source.data[offset + 3] * area;
+      total[3] += mass;
+      for (let c = 0; c < 3; c++) total[c] += mass * source.data[offset + c];
+    }
+    const pos = (y * output.width + x) * 4;
+    assert.ok(Math.abs(output.pixels[pos + 3] - total[3] / (4 * rx * ry)) <= 0.501);
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(output.pixels[pos + c] - total[c] / total[3]) <= 0.501);
+  }
+});

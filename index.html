@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="./styles.css" />
     <script>
       window.GameBoot = {
-        total: 19,
+        total: 24,
         complete: 0,
         failed: false,
         addResources(count = 1) {
@@ -70,6 +70,7 @@
       <section class="game-card">
         <div id="game-shell" class="is-loading" aria-busy="true">
           <div id="game-area">
+            <button id="telemetry-marker" type="button" hidden>Mark stutter</button>
             <button id="screen-toggle" type="button" aria-label="Enter fullscreen" aria-pressed="false" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path class="expand" d="M3 9V3H9 M15 3H21V9 M3 15V21H9 M15 21H21V15"/>
@@ -77,6 +78,35 @@
               </svg>
             </button>
           </div>
+          <dialog id="telemetry-panel" aria-labelledby="telemetry-title">
+            <div class="telemetry-heading">
+              <h2 id="telemetry-title">Telemetry</h2>
+              <span id="telemetry-state">Off</span>
+              <form method="dialog"><button aria-label="Close telemetry" autofocus>Close</button></form>
+            </div>
+            <div id="telemetry-settings">
+              <label for="telemetry-profile">Stutter sensitivity</label>
+              <select id="telemetry-profile">
+                <option value="sensitive">Sensitive</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="severe">Severe only</option>
+              </select>
+              <p id="telemetry-rule"></p>
+              <p>Tap <strong>Mark stutter</strong> during play to flag a hitch. Timings and game state stay on this device until you share them.</p>
+              <button id="telemetry-record" class="primary">Start recording</button>
+            </div>
+            <p id="telemetry-status" role="status"></p>
+            <div id="telemetry-review" hidden>
+              <dl id="telemetry-stats"></dl>
+              <div class="telemetry-actions">
+                <button class="primary" id="telemetry-share">Share</button>
+                <a id="telemetry-download" download>Download JSON</a>
+                <button id="telemetry-copy">Select text</button>
+              </div>
+              <textarea id="telemetry-text" aria-label="Recording JSON" hidden readonly></textarea>
+              <button id="telemetry-clear">Clear recording</button>
+            </div>
+          </dialog>
           <dialog id="screen-help" aria-labelledby="screen-help-title">
             <strong id="screen-help-title">Play without browser toolbars</strong>
             <p id="screen-instructions">This game already fills the browser window. To hide the toolbars, allow fullscreen in your browser.</p>
@@ -113,6 +143,11 @@
     <script defer src="./src/scenes/TrenchScene.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Trench scene')"></script>
     <script defer src="./src/game/SceneManager.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Scene controls')"></script>
     <script defer src="./src/game/Calibration.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Graphics calibration')"></script>
+    <script defer src="./src/telemetry/Trace.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Telemetry')"></script>
+    <script defer src="./src/telemetry/Metrics.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Telemetry')"></script>
+    <script defer src="./src/telemetry/Recorder.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Telemetry')"></script>
+    <script defer src="./src/telemetry/Recovery.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Telemetry')"></script>
+    <script defer src="./src/telemetry/Panel.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Telemetry')"></script>
     <script defer src="./src/main.js" onload="GameBoot.resourceLoaded()" onerror="GameBoot.resourceFailed('Game startup')"></script>
   </body>
 </html>

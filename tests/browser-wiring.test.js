@@ -239,8 +239,8 @@ test("the page reserves its canvas and exposes progressive boot and failure stat
   assert.match(indexSource, /GameBoot\.resourceFailed/);
   assert.match(indexSource, /loader\.remove\(\)/);
   assert.match(indexSource, /querySelectorAll\("#p5_loading"\)/);
-  assert.equal((indexSource.match(/<script defer/g) || []).length, 19);
-  assert.match(indexSource, /window\.GameBoot\s*=\s*\{[\s\S]*?total:\s*19,/);
+  assert.equal((indexSource.match(/<script defer/g) || []).length, 24);
+  assert.match(indexSource, /window\.GameBoot\s*=\s*\{[\s\S]*?total:\s*24,/);
   assert.match(indexSource, /GameConfigValidator\.js[\s\S]*ArtefactCatalogue\.js[\s\S]*TrenchModel\.js/);
   assert.match(indexSource, /ArtefactRenderer\.js[\s\S]*Renderer\.js/);
   assert.match(indexSource, /TerrainGraphics\.js[\s\S]*TerrainPipeline\.js/);
